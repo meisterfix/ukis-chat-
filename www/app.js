@@ -225,7 +225,7 @@ function unlockAudio() {
   } catch (e) { audioCtx = null; }
 }
 function beep() {
-  if (native && document.hidden) return; // im Hintergrund spielt die Android-App den Systemton
+  if (native && document.hidden) return; // im Hintergrund spielt die App den Systemton (Android und iPhone)
   if (!audioCtx) return;
   const t0 = audioCtx.currentTime;
   [880, 1320].forEach((f, i) => {
@@ -1253,6 +1253,12 @@ async function goBack() {
   const prev = backStack.pop();
   if (prev && prev !== 'screen-chpw' && prev !== 'screen-scan' && prev !== 'screen-show') show(prev, { push: false });
   else goMenu();
+}
+
+if (native && window.Capacitor.getPlatform && window.Capacitor.getPlatform() === 'ios') {
+  // iPhone: iOS hält Apps im Hintergrund nur kurz wach und erlaubt keine Sperre für Bildschirmfotos.
+  const info = $('info-platform');
+  if (info) info.textContent = 'Auf dem iPhone hält die Verbindung nur, solange die App offen ist (nach dem Wechsel in eine andere App noch etwa 30 Sekunden). Danach friert iOS die App ein. Öffnest du sie wieder, verbindet sich der Kanal neu. Dafür liegt nur der Kanalschlüssel verschlüsselt im App-Speicher, nie die Nachrichten. Der erste Verbindungsaufbau über Tor dauert meist einige Sekunden bis etwa eine Minute. Im App-Umschalter und bei Bildschirmaufnahmen wird der Inhalt verdeckt; einzelne Bildschirmfotos kann iOS nicht verhindern. Öffne nur Dokumente, die du erwartest.';
 }
 
 if (native) {

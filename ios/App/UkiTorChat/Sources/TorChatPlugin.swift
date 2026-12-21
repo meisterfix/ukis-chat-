@@ -1,0 +1,721 @@
+import Foundation
+import UIKit
+import Network
+import Security
+import WebKit
+import UserNotifications
+import Capacitor
+import Tor
+
+/// Anonymer Transport über Tor-Onion-Dienste (iPhone-Gegenstück zu TorChatPlugin.java).
+///
+/// Gleiche Schnittstelle wie unter Android, damit www/app.js unverändert bleibt:
+/// start, listen, connect, promote, drop, send, closeConnection, stop, wipe,
+/// openFile, saveState, loadState, clearState, keepAwake.
+/// Ereignisse: "progress", "state", "data".
+///
+/// Rahmenformat auf der Leitung (identisch zu Android, damit iPhone und Android miteinander reden können):
+/// [4 Byte Länge, Big Endian][1 Byte Ton ja/nein][Daten]. Die Daten sind schon Ende-zu-Ende-verschlüsselt.
+@objc(TorChatPlugin)
+public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "TorChatPlugin"
+    public let jsName = "TorChat"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "start", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "listen", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "connect", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "promote", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "drop", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "send", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "closeConnection", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "wipe", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "saveState", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "loadState", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearState", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "keepAwake", returnType: CAPPluginReturnPromise)
+    ]
+
+    private static let virtualPort = 4747
+    private static let maxFrame = 1024 * 1024
+    private static let maxConns = 6
+
+    /// Alle Zustände werden nur auf dieser Warteschlange verändert.
+    private let q = DispatchQueue(label: "uki.torchat")
+
+    // Tor läuft einmal pro App-Prozess (C-Tor lässt sich im selben Prozess nicht zuverlässig neu starten).
+    private static var torThread: TorThread?
+    private static var torConf: TorConfiguration?
+    private var controller: TorController?
+    private var progressObserver: Any?
+    private var circuitObserver: Any?
+    private var booting = false
+    private var torReady = false
+    private var socksPort: UInt16 = 0
+
+    private var onionHost: String?
+    private var onionKey: String?
+    private var requestedKey: String?
+    private var pendingStart: CAPPluginCall?
+    private var listener: NWListener?
+    private var listenerPort: UInt16 = 0
+
+    private final class Conn {
+        let id: Int
+        let nw: NWConnection
+        init(id: Int, nw: NWConnection) { self.id = id; self.nw = nw }
+    }
+    private var conns: [Int: Conn] = [:]
+    private var nextConn = 1
+    private var activeConn = 0
+
+    private var inForeground = true
+    private var bgTask: UIBackgroundTaskIdentifier = .invalid
+    private var observers: [NSObjectProtocol] = []
+
+    // MARK: - Lebenszyklus
+
+    override public func load() {
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.q.async { self?.inForeground = true }
+        })
+        observers.append(nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.q.async { self?.inForeground = false }
+        })
+        // iOS hält Apps im Hintergrund nur kurz am Leben. Wir bitten um die übliche Schonfrist
+        // (meist etwa 30 Sekunden), danach friert iOS die App ein und die Tor-Verbindung ruht.
+        observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.beginBackgroundTime()
+        })
+        observers.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.endBackgroundTime()
+        })
+        StateStore.purgeExpired()
+        clearSharedFiles()
+    }
+
+    deinit {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
+    private func beginBackgroundTime() {
+        guard bgTask == .invalid else { return }
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "uki-tor") { [weak self] in
+            self?.endBackgroundTime()
+        }
+    }
+
+    private func endBackgroundTime() {
+        guard bgTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(bgTask)
+        bgTask = .invalid
+    }
+
+    // MARK: - Tor starten
+
+    @objc func start(_ call: CAPPluginCall) {
+        let key = call.getString("key")
+        if let k = key, k.range(of: "^ED25519-V3:[A-Za-z0-9+/=]{40,120}$", options: .regularExpression) == nil {
+            call.reject("Ungültiger Schlüssel")
+            return
+        }
+        q.async {
+            if let host = self.onionHost, key == nil || key == self.onionKey {
+                call.resolve(["address": host, "key": self.onionKey ?? ""])
+                return
+            }
+            self.requestedKey = key
+            if self.onionHost != nil { self.removeOnion() }
+            if let old = self.pendingStart { old.reject("Tor startet bereits") }
+            self.pendingStart = call
+            self.clearSharedFiles()
+            self.requestSoundPermission()
+            if self.torReady {
+                self.createOnion()
+            } else if !self.booting {
+                self.bootTor()
+            }
+        }
+    }
+
+    private func failStart(_ message: String) {
+        booting = false
+        if let c = pendingStart {
+            pendingStart = nil
+            c.reject(message)
+        }
+    }
+
+    private func emitProgress(_ progress: Int, _ summary: String) {
+        notifyListeners("progress", data: ["progress": progress, "summary": summary])
+    }
+
+    private static func torDirectory() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("tor", isDirectory: true)
+    }
+
+    private func bootTor() {
+        booting = true
+        emitProgress(0, "Starte")
+        let fm = FileManager.default
+        if TorChatPlugin.torThread == nil {
+            let dir = TorChatPlugin.torDirectory()
+            try? fm.removeItem(at: dir)
+            do {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true,
+                                       attributes: [.posixPermissions: 0o700, .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+            } catch {
+                failStart("Tor-Ordner konnte nicht angelegt werden")
+                return
+            }
+            var exclude = URLResourceValues()
+            exclude.isExcludedFromBackup = true
+            var d = dir
+            try? d.setResourceValues(exclude)
+
+            let conf = TorConfiguration()
+            conf.ignoreMissingTorrc = true
+            conf.cookieAuthentication = true
+            conf.autoControlPort = true
+            conf.avoidDiskWrites = true
+            conf.clientOnly = true
+            conf.dataDirectory = dir
+            conf.options.addEntries(from: [
+                "SocksPort": "127.0.0.1:auto",
+                "SafeLogging": "1",
+                "Log": "err file /dev/null"
+            ])
+            TorChatPlugin.torConf = conf
+            let thread = TorThread(configuration: conf)
+            TorChatPlugin.torThread = thread
+            thread.start()
+        }
+        connectController(attempt: 0)
+    }
+
+    /// Wartet, bis Tor seine Steuerverbindung bereitstellt, und meldet sich dort an.
+    private func connectController(attempt: Int) {
+        guard let conf = TorChatPlugin.torConf else { failStart("Tor nicht konfiguriert"); return }
+        if attempt > 60 { failStart("Tor startet nicht"); return }
+        let portFile = conf.controlPortFile
+        let ready = portFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        guard ready, let cookie = conf.cookie, let pf = portFile else {
+            q.asyncAfter(deadline: .now() + 0.5) { self.connectController(attempt: attempt + 1) }
+            return
+        }
+        let c = controller ?? TorController(controlPortFile: pf)
+        controller = c
+        if !c.isConnected {
+            do {
+                try c.connect()
+            } catch {
+                controller = nil
+                q.asyncAfter(deadline: .now() + 0.5) { self.connectController(attempt: attempt + 1) }
+                return
+            }
+        }
+        c.authenticate(with: cookie) { [weak self] success, _ in
+            guard let self = self else { return }
+            self.q.async {
+                if !success { self.failStart("Tor-Anmeldung fehlgeschlagen"); return }
+                self.watchBootstrap(c)
+            }
+        }
+    }
+
+    private func watchBootstrap(_ c: TorController) {
+        var last = -1
+        progressObserver = c.addObserver(forStatusEvents: { [weak self] type, _, action, arguments in
+            guard type == "STATUS_CLIENT", action == "BOOTSTRAP" else { return false }
+            let p = Int(arguments?["PROGRESS"] ?? "0") ?? 0
+            if p != last {
+                last = p
+                self?.emitProgress(min(p, 99), arguments?["SUMMARY"] ?? "")
+            }
+            return true
+        })
+        circuitObserver = c.addObserver(forCircuitEstablished: { [weak self] established in
+            guard established, let self = self else { return }
+            self.q.async {
+                guard !self.torReady else { return }
+                if let o = self.progressObserver { c.removeObserver(o); self.progressObserver = nil }
+                if let o = self.circuitObserver { c.removeObserver(o); self.circuitObserver = nil }
+                self.readSocksPort(c)
+            }
+        })
+    }
+
+    /// Fragt Tor nach dem automatisch gewählten SOCKS-Port (nur 127.0.0.1).
+    private func readSocksPort(_ c: TorController) {
+        command(c, "GETINFO", ["net/listeners/socks"]) { [weak self] ok, lines in
+            guard let self = self else { return }
+            self.q.async {
+                var port: UInt16 = 0
+                for line in lines where line.hasPrefix("net/listeners/socks=") {
+                    let v = line.dropFirst("net/listeners/socks=".count).replacingOccurrences(of: "\"", with: "")
+                    let first = v.split(separator: " ").first.map(String.init) ?? ""
+                    if first.hasPrefix("127.0.0.1:"), let p = UInt16(first.dropFirst("127.0.0.1:".count)) { port = p }
+                }
+                if !ok || port == 0 { self.failStart("Kein SOCKS-Port"); return }
+                self.socksPort = port
+                self.torReady = true
+                self.booting = false
+                if self.pendingStart != nil { self.createOnion() }
+            }
+        }
+    }
+
+    /// Schickt einen Befehl an die Tor-Steuerung und liefert die Antwortzeilen (ohne Statuscode).
+    private func command(_ c: TorController, _ cmd: String, _ args: [String], _ done: @escaping (Bool, [String]) -> Void) {
+        c.sendCommand(cmd, arguments: args, data: nil) { codes, lines, stop in
+            // Ereignisse (650) gehören nicht zu diesem Befehl.
+            if codes.first?.intValue == 650 { return false }
+            stop.pointee = true
+            let ok = codes.last?.intValue == 250
+            let text = lines.map { String(data: $0, encoding: .utf8) ?? "" }
+            done(ok, text)
+            return true
+        }
+    }
+
+    // MARK: - Onion-Adresse
+
+    private func createOnion() {
+        guard onionHost == nil else { finishStart(); return }
+        guard let c = controller else { failStart("Tor-Steuerung nicht bereit"); return }
+        startListener { [weak self] port in
+            guard let self = self else { return }
+            guard let port = port else { self.failStart("Lokaler Empfang konnte nicht starten"); return }
+            let want = self.requestedKey
+            // Ohne "Detach" und ohne Schlüsseldatei: Der Dienst verschwindet, sobald Tor endet.
+            let keyArg = want ?? "NEW:ED25519-V3"
+            self.command(c, "ADD_ONION", [keyArg, "Port=\(TorChatPlugin.virtualPort),127.0.0.1:\(port)"]) { ok, lines in
+                self.q.async {
+                    var service: String?
+                    var priv: String?
+                    for l in lines {
+                        if l.hasPrefix("ServiceID=") { service = String(l.dropFirst("ServiceID=".count)) }
+                        if l.hasPrefix("PrivateKey=") { priv = String(l.dropFirst("PrivateKey=".count)) }
+                    }
+                    guard ok, let s = service, s.range(of: "^[a-z2-7]{56}$", options: .regularExpression) != nil else {
+                        self.stopListener()
+                        self.failStart("Tor-Fehler: keine Onion-Adresse")
+                        return
+                    }
+                    self.onionHost = s + ".onion"
+                    self.onionKey = want ?? priv
+                    self.finishStart()
+                }
+            }
+        }
+    }
+
+    private func finishStart() {
+        emitProgress(100, "Bereit")
+        if let call = pendingStart {
+            pendingStart = nil
+            call.resolve(["address": onionHost ?? "", "key": onionKey ?? ""])
+        }
+    }
+
+    private func startListener(_ done: @escaping (UInt16?) -> Void) {
+        if listener != nil, listenerPort != 0 { done(listenerPort); return }
+        stopListener()
+        let params = NWParameters.tcp
+        // Nur auf dem Gerät selbst erreichbar; Tor leitet die Onion-Verbindungen hierher.
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+        params.acceptLocalOnly = true
+        let l: NWListener
+        do { l = try NWListener(using: params) } catch { done(nil); return }
+        listener = l
+        var answered = false
+        l.newConnectionHandler = { [weak self] nw in
+            self?.q.async { self?.attach(nw, alreadyOpen: false) }
+        }
+        l.stateUpdateHandler = { [weak self] state in
+            guard let self = self else { return }
+            switch state {
+            case .ready:
+                self.listenerPort = l.port?.rawValue ?? 0
+                if !answered { answered = true; done(self.listenerPort == 0 ? nil : self.listenerPort) }
+            case .failed, .cancelled:
+                if !answered { answered = true; done(nil) }
+            default:
+                break
+            }
+        }
+        l.start(queue: q)
+    }
+
+    private func stopListener() {
+        listener?.newConnectionHandler = nil
+        listener?.cancel()
+        listener = nil
+        listenerPort = 0
+    }
+
+    private func removeOnion() {
+        closeAll()
+        if let host = onionHost, let c = controller {
+            command(c, "DEL_ONION", [host.replacingOccurrences(of: ".onion", with: "")]) { _, _ in }
+        }
+        onionHost = nil
+        onionKey = nil
+        stopListener()
+    }
+
+    @objc func listen(_ call: CAPPluginCall) {
+        call.resolve()
+    }
+
+    // MARK: - Verbinden (über den SOCKS-Port von Tor)
+
+    @objc func connect(_ call: CAPPluginCall) {
+        let address = call.getString("address") ?? ""
+        guard address.range(of: "^[a-z2-7]{56}\\.onion$", options: .regularExpression) != nil else {
+            call.reject("Ungültige Adresse")
+            return
+        }
+        q.async {
+            guard self.torReady, self.socksPort != 0 else { call.reject("Verbindung fehlgeschlagen: Tor ist nicht bereit"); return }
+            let nw = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: self.socksPort)!, using: .tcp)
+            var finished = false
+            let finish: (String?) -> Void = { err in
+                if finished { return }
+                finished = true
+                if let e = err {
+                    nw.cancel()
+                    call.reject("Verbindung fehlgeschlagen: \(e)")
+                } else {
+                    self.attach(nw, alreadyOpen: true)
+                    call.resolve()
+                }
+            }
+            self.q.asyncAfter(deadline: .now() + 120) { finish("Zeitüberschreitung") }
+            nw.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    nw.stateUpdateHandler = nil
+                    self.socksHandshake(nw, host: address) { err in finish(err) }
+                case .failed(let e):
+                    finish(e.localizedDescription)
+                case .cancelled:
+                    finish("abgebrochen")
+                default:
+                    break
+                }
+            }
+            nw.start(queue: self.q)
+        }
+    }
+
+    /// SOCKS5 ohne Passwort, Ziel als Hostname (die .onion-Adresse wird von Tor aufgelöst, nie lokal).
+    private func socksHandshake(_ nw: NWConnection, host: String, _ done: @escaping (String?) -> Void) {
+        nw.send(content: Data([0x05, 0x01, 0x00]), completion: .contentProcessed { err in
+            if err != nil { done("SOCKS"); return }
+            self.receiveExactly(nw, 2) { d in
+                guard let d = d, d[d.startIndex] == 0x05, d[d.startIndex + 1] == 0x00 else { done("SOCKS-Anmeldung"); return }
+                var req = Data([0x05, 0x01, 0x00, 0x03, UInt8(host.utf8.count)])
+                req.append(contentsOf: Array(host.utf8))
+                req.append(UInt8(TorChatPlugin.virtualPort >> 8))
+                req.append(UInt8(TorChatPlugin.virtualPort & 0xff))
+                nw.send(content: req, completion: .contentProcessed { err in
+                    if err != nil { done("SOCKS"); return }
+                    self.receiveExactly(nw, 4) { h in
+                        guard let h = h, h[h.startIndex] == 0x05 else { done("SOCKS-Antwort"); return }
+                        let rep = h[h.startIndex + 1]
+                        if rep != 0x00 { done("Gegenstelle nicht erreichbar (\(rep))"); return }
+                        let atyp = h[h.startIndex + 3]
+                        let skip: (Int) -> Void = { n in
+                            self.receiveExactly(nw, n) { r in done(r == nil ? "SOCKS-Antwort" : nil) }
+                        }
+                        switch atyp {
+                        case 0x01: skip(4 + 2)
+                        case 0x04: skip(16 + 2)
+                        case 0x03:
+                            self.receiveExactly(nw, 1) { l in
+                                guard let l = l else { done("SOCKS-Antwort"); return }
+                                skip(Int(l[l.startIndex]) + 2)
+                            }
+                        default: done("SOCKS-Antwort")
+                        }
+                    }
+                })
+            }
+        })
+    }
+
+    private func receiveExactly(_ nw: NWConnection, _ n: Int, _ done: @escaping (Data?) -> Void) {
+        if n == 0 { done(Data()); return }
+        var buf = Data()
+        func more() {
+            nw.receive(minimumIncompleteLength: 1, maximumLength: n - buf.count) { data, _, isComplete, error in
+                if let d = data, !d.isEmpty { buf.append(d) }
+                if buf.count >= n { done(buf); return }
+                if error != nil || isComplete { done(nil); return }
+                more()
+            }
+        }
+        more()
+    }
+
+    // MARK: - Verbindungen
+
+    private func attach(_ nw: NWConnection, alreadyOpen: Bool) {
+        if conns.count >= TorChatPlugin.maxConns {
+            nw.cancel()
+            return
+        }
+        let c = Conn(id: nextConn, nw: nw)
+        nextConn += 1
+        conns[c.id] = c
+        let announce = { [weak self] in
+            guard let self = self else { return }
+            self.notifyListeners("state", data: ["state": "connected", "conn": c.id])
+            self.readFrame(c)
+            // Verbindungen, die sich nicht innerhalb von 60 Sekunden ausweisen, werden getrennt.
+            self.q.asyncAfter(deadline: .now() + 60) {
+                if self.activeConn != c.id && self.conns[c.id] != nil { self.closeConn(c.id, announce: true) }
+            }
+        }
+        if alreadyOpen {
+            nw.stateUpdateHandler = { [weak self] state in
+                switch state {
+                case .failed, .cancelled: self?.closeConn(c.id, announce: true)
+                default: break
+                }
+            }
+            announce()
+        } else {
+            var started = false
+            nw.stateUpdateHandler = { [weak self] state in
+                switch state {
+                case .ready:
+                    if !started { started = true; announce() }
+                case .failed, .cancelled:
+                    self?.closeConn(c.id, announce: true)
+                default:
+                    break
+                }
+            }
+            nw.start(queue: q)
+        }
+    }
+
+    private func readFrame(_ c: Conn) {
+        receiveExactly(c.nw, 5) { [weak self] head in
+            guard let self = self else { return }
+            guard let head = head else { self.closeConn(c.id, announce: true); return }
+            let b = [UInt8](head)
+            let len = Int(b[0]) << 24 | Int(b[1]) << 16 | Int(b[2]) << 8 | Int(b[3])
+            let notify = b[4] == 1
+            if len < 0 || len > TorChatPlugin.maxFrame { self.closeConn(c.id, announce: true); return }
+            self.receiveExactly(c.nw, len) { body in
+                guard let body = body else { self.closeConn(c.id, announce: true); return }
+                self.notifyListeners("data", data: ["data": body.base64EncodedString(), "conn": c.id])
+                if notify && !self.inForeground && self.activeConn == c.id { self.playSound() }
+                self.readFrame(c)
+            }
+        }
+    }
+
+    private func closeConn(_ id: Int, announce: Bool) {
+        guard let c = conns.removeValue(forKey: id) else { return }
+        if activeConn == id { activeConn = 0 }
+        c.nw.stateUpdateHandler = nil
+        c.nw.cancel()
+        if announce {
+            notifyListeners("state", data: ["state": "disconnected", "conn": id])
+        }
+    }
+
+    private func closeAll() {
+        for id in Array(conns.keys) { closeConn(id, announce: false) }
+        activeConn = 0
+    }
+
+    @objc func promote(_ call: CAPPluginCall) {
+        let id = call.getInt("conn") ?? 0
+        q.async {
+            guard self.conns[id] != nil else { call.reject("Unbekannte Verbindung"); return }
+            self.activeConn = id
+            for other in Array(self.conns.keys) where other != id { self.closeConn(other, announce: false) }
+            call.resolve()
+        }
+    }
+
+    @objc func drop(_ call: CAPPluginCall) {
+        let id = call.getInt("conn") ?? 0
+        q.async {
+            self.closeConn(id, announce: false)
+            call.resolve()
+        }
+    }
+
+    // MARK: - Senden
+
+    @objc func send(_ call: CAPPluginCall) {
+        let data = call.getString("data") ?? ""
+        let notify = call.getBool("notify") ?? false
+        let id = call.getInt("conn") ?? 0
+        guard let bytes = Data(base64Encoded: data, options: .ignoreUnknownCharacters) else {
+            call.reject("Ungültige Daten")
+            return
+        }
+        if bytes.count > TorChatPlugin.maxFrame { call.reject("Rahmen zu groß"); return }
+        q.async {
+            guard let c = self.conns[id] else { call.reject("Senden fehlgeschlagen"); return }
+            let n = UInt32(bytes.count)
+            var frame = Data([UInt8(n >> 24 & 0xff), UInt8(n >> 16 & 0xff), UInt8(n >> 8 & 0xff), UInt8(n & 0xff), notify ? 1 : 0])
+            frame.append(bytes)
+            c.nw.send(content: frame, completion: .contentProcessed { err in
+                if err != nil {
+                    self.q.async { self.closeConn(c.id, announce: true) }
+                    call.reject("Senden fehlgeschlagen")
+                } else {
+                    call.resolve()
+                }
+            })
+        }
+    }
+
+    @objc func closeConnection(_ call: CAPPluginCall) {
+        q.async {
+            self.closeAll()
+            self.clearSharedFiles()
+            call.resolve()
+        }
+    }
+
+    // MARK: - Beenden und Löschen
+
+    @objc func stop(_ call: CAPPluginCall) {
+        q.async {
+            self.shutdown()
+            call.resolve()
+        }
+    }
+
+    /// Baut Onion-Adresse und Verbindungen ab. Tor selbst läuft weiter, bis die App beendet wird,
+    /// weil C-Tor im selben Prozess nicht sicher neu gestartet werden kann. Ohne Onion-Dienst
+    /// ist das Gerät über Tor nicht erreichbar.
+    private func shutdown() {
+        removeOnion()
+        requestedKey = nil
+        if let c = pendingStart { pendingStart = nil; c.reject("Abgebrochen") }
+        clearSharedFiles()
+    }
+
+    @objc func wipe(_ call: CAPPluginCall) {
+        q.async {
+            self.shutdown()
+            StateStore.clear()
+            DispatchQueue.main.async {
+                let store = WKWebsiteDataStore.default()
+                store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: Date.distantPast) {
+                    URLCache.shared.removeAllCachedResponses()
+                    call.resolve()
+                }
+            }
+        }
+    }
+
+    // MARK: - Dokument öffnen
+
+    private static func sharedDir() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("shared", isDirectory: true)
+    }
+
+    @objc func openFile(_ call: CAPPluginCall) {
+        let data = call.getString("data") ?? ""
+        let name = call.getString("name") ?? "Dokument"
+        q.async {
+            guard let bytes = Data(base64Encoded: data, options: .ignoreUnknownCharacters) else {
+                call.reject("Ungültige Daten")
+                return
+            }
+            var rnd = [UInt8](repeating: 0, count: 8)
+            _ = SecRandomCopyBytes(kSecRandomDefault, rnd.count, &rnd)
+            let sub = rnd.map { String(format: "%02x", $0) }.joined()
+            let dir = TorChatPlugin.sharedDir().appendingPathComponent(sub, isDirectory: true)
+            var safe = name.replacingOccurrences(of: "[^A-Za-z0-9._ -]", with: "_", options: .regularExpression)
+            if safe.isEmpty || safe.hasPrefix(".") { safe = "Dokument" + safe }
+            let file = dir.appendingPathComponent(safe)
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try bytes.write(to: file, options: [.atomic, .completeFileProtection])
+            } catch {
+                call.reject("Datei konnte nicht geöffnet werden")
+                return
+            }
+            DispatchQueue.main.async {
+                guard let vc = self.bridge?.viewController else { call.reject("Keine Ansicht"); return }
+                let share = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+                if let pop = share.popoverPresentationController {
+                    pop.sourceView = vc.view
+                    pop.sourceRect = CGRect(x: vc.view.bounds.midX, y: vc.view.bounds.midY, width: 1, height: 1)
+                    pop.permittedArrowDirections = []
+                }
+                vc.present(share, animated: true)
+                call.resolve()
+            }
+        }
+    }
+
+    private func clearSharedFiles() {
+        let dir = TorChatPlugin.sharedDir()
+        if let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil) {
+            for case let f as URL in e { StateStore.overwrite(f) }
+        }
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    // MARK: - Verschlüsselter Kanalzustand
+
+    @objc func saveState(_ call: CAPPluginCall) {
+        let data = call.getString("data") ?? ""
+        guard !data.isEmpty, data.count <= 2_000_000, let exp = call.getDouble("expires") else {
+            call.reject("Ungültig")
+            return
+        }
+        q.async {
+            if StateStore.save(data, expires: Int64(exp)) { call.resolve() } else { call.reject("Speichern fehlgeschlagen") }
+        }
+    }
+
+    @objc func loadState(_ call: CAPPluginCall) {
+        q.async {
+            if let d = StateStore.load() { call.resolve(["data": d]) } else { call.resolve([:]) }
+        }
+    }
+
+    @objc func clearState(_ call: CAPPluginCall) {
+        q.async {
+            StateStore.clear()
+            call.resolve()
+        }
+    }
+
+    // MARK: - Hintergrund
+
+    /// Unter Android fragt das die Akku-Ausnahme an. iOS bietet so etwas für normale Apps nicht.
+    @objc func keepAwake(_ call: CAPPluginCall) {
+        call.resolve()
+    }
+
+    // MARK: - Ton
+
+    /// Nur Ton: Wir bitten iOS ausschließlich um die Erlaubnis für Töne, nicht für Banner oder Text.
+    private func requestSoundPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.sound]) { _, _ in }
+    }
+
+    private func playSound() {
+        let content = UNMutableNotificationContent()
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req) { _ in }
+    }
+}

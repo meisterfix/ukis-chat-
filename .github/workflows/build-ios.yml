@@ -1,0 +1,96 @@
+name: iPhone-App bauen
+
+# Baut die iPhone-Version auf einem Mac in der Cloud (GitHub stellt ihn bereit).
+# Ergebnis: eine UNSIGNIERTE .ipa-Datei. Zum Installieren muss sie noch signiert werden
+# (kostenlos mit eigener Apple-ID über ein PC-Programm wie Sideloadly/AltStore, oder mit Entwicklerkonto).
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths:
+      - 'ios/**'
+      - 'www/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'capacitor.config.json'
+      - '.github/workflows/build-ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Neueste Xcode-Version wählen
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)
+          echo "Xcode: $XC"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: CocoaPods bereitstellen
+        run: pod --version || sudo gem install cocoapods
+
+      - name: Abhängigkeiten installieren
+        run: npm ci
+
+      - name: Web-Dateien und Bausteine in das iPhone-Projekt übernehmen
+        run: npx cap sync ios 2>&1 | tee sync.log
+
+      - name: App bauen (ohne Signatur)
+        run: |
+          set -o pipefail
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log | grep -E "error:|\*\* BUILD" || true
+          test -d build/Build/Products/Release-iphoneos/App.app
+
+      - name: IPA-Datei packen
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -qry UKI-CHAT-iPhone-unsigniert.ipa Payload
+          ls -la UKI-CHAT-iPhone-unsigniert.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UKI-CHAT-iPhone-unsigniert
+          path: UKI-CHAT-iPhone-unsigniert.ipa
+          retention-days: 14
+
+      - name: Als Download-Version veröffentlichen (nur Hauptzweig)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="ios-test-${{ github.run_number }}"
+          gh release create "$TAG" UKI-CHAT-iPhone-unsigniert.ipa --repo "${{ github.repository }}" \
+            --title "UKI CHAT iPhone-Testversion ${{ github.run_number }} (unsigniert)" --prerelease \
+            --notes "Unsignierte iPhone-Testversion. Muss vor der Installation signiert werden (siehe README)."
+
+      - name: Ergebnis und Protokoll im Zweig ios-builds ablegen
+        if: always()
+        run: |
+          mkdir /tmp/iosbranch
+          [ -f UKI-CHAT-iPhone-unsigniert.ipa ] && cp UKI-CHAT-iPhone-unsigniert.ipa /tmp/iosbranch/ || true
+          { echo "Lauf ${{ github.run_number }} auf ${{ github.ref_name }} (${{ github.sha }})"; echo; \
+            [ -f sync.log ] && tail -n 80 sync.log; echo; \
+            [ -f build.log ] && grep -E -B2 -A6 "error:|fatal|\*\* BUILD" build.log | tail -n 400; \
+            [ -f build.log ] && tail -n 60 build.log; } > /tmp/iosbranch/protokoll.txt 2>&1 || true
+          cd /tmp/iosbranch
+          git init -q -b ios-builds
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          git commit -q -m "iPhone-Bau aus Lauf ${{ github.run_number }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ios-builds
