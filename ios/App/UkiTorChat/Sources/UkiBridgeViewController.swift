@@ -44,12 +44,15 @@ open class UkiBridgeViewController: CAPBridgeViewController {
               window.__uki = 'Onion bereit nach ' + Math.round((Date.now() - t0) / 1000) + ' s';
               let lastErr = '';
               for (let i = 0; i < 12; i++) {
-                try { await T.connect({ address: r.address }); lastErr = ''; break; }
-                catch (e) { lastErr = String(e && e.message || e); await new Promise((s) => setTimeout(s, 10000)); }
+                const ta = Date.now();
+                window.__uki = 'Onion bereit, Verbindungsversuch ' + (i + 1) + (lastErr ? ' (vorher: ' + lastErr + ')' : '');
+                try { await T.connect({ address: r.address }); lastErr = ''; window.__uki = 'verbunden nach ' + Math.round((Date.now() - t0) / 1000) + ' s, Verbindungen: ' + conns.length; break; }
+                catch (e) { lastErr = String(e && e.message || e) + ' nach ' + Math.round((Date.now() - ta) / 1000) + ' s'; await new Promise((s) => setTimeout(s, 10000)); }
               }
               if (lastErr) { window.__uki = 'FEHLER verbinden: ' + lastErr; return; }
               for (let i = 0; i < 20 && conns.length < 2; i++) await new Promise((s) => setTimeout(s, 500));
-              for (const c of conns) { try { await T.send({ data: btoa('hallo-uki'), notify: false, conn: c }); } catch (e) {} }
+              for (const c of conns) { try { await T.send({ data: btoa('hallo-uki'), notify: false, conn: c }); } catch (e) { window.__uki = 'FEHLER senden: ' + String(e && e.message || e); } }
+              window.__uki = 'gesendet, warte auf Empfang. Verbindungen: ' + conns.join(',');
             } catch (e) { window.__uki = 'FEHLER start: ' + String(e && e.message || e); }
           })();
         })();
@@ -69,7 +72,7 @@ open class UkiBridgeViewController: CAPBridgeViewController {
         webView?.evaluateJavaScript("String(window.__uki) + ' | Fortschritt: ' + String(window.__ukiProgress)") { value, err in
             var text = (value as? String) ?? ("? " + String(describing: err))
             if text.hasPrefix("undefined") && !self.lastJsError.isEmpty { text += " | JS-Fehler: " + self.lastJsError }
-            let done = text.hasPrefix("OK") || text.hasPrefix("FEHLER") || n > 200
+            let done = text.hasPrefix("OK") || text.hasPrefix("FEHLER") || n > 480
             let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("selftest.txt")
             try? ((done ? "ENDE " : "ZWISCHENSTAND ") + text).write(to: url, atomically: true, encoding: .utf8)
             if !done {

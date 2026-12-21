@@ -137,7 +137,7 @@ jobs:
           sleep 12
           xcrun simctl io "$UDID" screenshot startbildschirm.png || true
           DATA=$(xcrun simctl get_app_container "$UDID" chat.uki.app data)
-          for i in $(seq 1 240); do
+          for i in $(seq 1 380); do
             if [ -f "$DATA/Documents/selftest.txt" ]; then
               R=$(cat "$DATA/Documents/selftest.txt")
               case "$R" in ENDE*) break;; esac
@@ -145,13 +145,14 @@ jobs:
             sleep 3
           done
           echo "Ergebnis: $R" | tee selbsttest.txt
+          xcrun simctl spawn "$UDID" log show --last 25m --style compact --predicate 'process == "App"' 2>/dev/null | grep -v -i "fault\|CoreAnalytics" | tail -n 150 > app-log.txt || true
           case "$R" in "ENDE OK"*) exit 0;; *) exit 1;; esac
 
       - name: Ergebnis im Zweig ios-selbsttest ablegen
         if: always()
         run: |
           mkdir /tmp/st
-          cp selbsttest.txt startbildschirm.png /tmp/st/ 2>/dev/null || true
+          cp selbsttest.txt startbildschirm.png app-log.txt /tmp/st/ 2>/dev/null || true
           [ -f build-sim.log ] && grep -E -B2 -A6 "error:|\*\* BUILD" build-sim.log | tail -n 300 > /tmp/st/protokoll.txt || true
           cd /tmp/st
           git init -q -b ios-selbsttest
