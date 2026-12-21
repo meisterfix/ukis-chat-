@@ -25,6 +25,8 @@ open class UkiBridgeViewController: CAPBridgeViewController {
     private func runSelfTest() {
         let js = """
         (function(){
+          if (window.__ukiStarted || !window.Capacitor || document.readyState !== 'complete') return;
+          window.__ukiStarted = true;
           window.__uki = 'läuft';
           const T = window.Capacitor.registerPlugin('TorChat');
           const t0 = Date.now();
@@ -52,13 +54,21 @@ open class UkiBridgeViewController: CAPBridgeViewController {
           })();
         })();
         """
-        webView?.evaluateJavaScript(js, completionHandler: nil)
+        selfTestScript = js
         pollSelfTest(0)
     }
 
+    private var selfTestScript = ""
+    private var lastJsError = ""
+
     private func pollSelfTest(_ n: Int) {
-        webView?.evaluateJavaScript("String(window.__uki) + ' | Fortschritt: ' + String(window.__ukiProgress)") { value, _ in
-            let text = (value as? String) ?? "?"
+        // Das Skript wird wiederholt eingespielt, bis die Seite fertig geladen ist (es startet nur einmal).
+        webView?.evaluateJavaScript(selfTestScript) { _, err in
+            if let e = err { self.lastJsError = String(describing: e) }
+        }
+        webView?.evaluateJavaScript("String(window.__uki) + ' | Fortschritt: ' + String(window.__ukiProgress)") { value, err in
+            var text = (value as? String) ?? ("? " + String(describing: err))
+            if text.hasPrefix("undefined") && !self.lastJsError.isEmpty { text += " | JS-Fehler: " + self.lastJsError }
             let done = text.hasPrefix("OK") || text.hasPrefix("FEHLER") || n > 200
             let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("selftest.txt")
             try? ((done ? "ENDE " : "ZWISCHENSTAND ") + text).write(to: url, atomically: true, encoding: .utf8)
