@@ -145,7 +145,7 @@ jobs:
             sleep 3
           done
           echo "Ergebnis: $R" | tee selbsttest.txt
-          xcrun simctl spawn "$UDID" log show --last 25m --style compact --predicate 'process == "App"' 2>/dev/null | grep -v -i "fault\|CoreAnalytics" | tail -n 150 > app-log.txt || true
+          xcrun simctl spawn "$UDID" log show --last 25m --style compact --predicate 'process == "App"' 2>/dev/null | grep -E "UKI:|rror" | tail -n 150 > app-log.txt || true
           case "$R" in "ENDE OK"*) exit 0;; *) exit 1;; esac
 
       - name: Ergebnis im Zweig ios-selbsttest ablegen
