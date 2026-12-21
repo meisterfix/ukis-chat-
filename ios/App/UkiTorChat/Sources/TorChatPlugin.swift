@@ -326,12 +326,12 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
         let params = NWParameters.tcp
         // Nur auf dem Gerät selbst erreichbar; Tor leitet die Onion-Verbindungen hierher.
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
-        params.acceptLocalOnly = true
         let l: NWListener
         do { l = try NWListener(using: params) } catch { done(nil); return }
         listener = l
         var answered = false
         l.newConnectionHandler = { [weak self] nw in
+            dlog("eingehende Verbindung")
             self?.q.async { self?.attach(nw, alreadyOpen: false) }
         }
         l.stateUpdateHandler = { [weak self] state in
@@ -339,6 +339,7 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
             switch state {
             case .ready:
                 self.listenerPort = l.port?.rawValue ?? 0
+                dlog("Empfang bereit auf Port \(self.listenerPort)")
                 if !answered { answered = true; done(self.listenerPort == 0 ? nil : self.listenerPort) }
             case .failed, .cancelled:
                 if !answered { answered = true; done(nil) }
@@ -491,6 +492,7 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
         } else {
             var started = false
             nw.stateUpdateHandler = { [weak self] state in
+                dlog("eingehend #\(c.id): \(state)")
                 switch state {
                 case .ready:
                     if !started { started = true; announce() }
@@ -511,6 +513,7 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
             let b = [UInt8](head)
             let len = Int(b[0]) << 24 | Int(b[1]) << 16 | Int(b[2]) << 8 | Int(b[3])
             let notify = b[4] == 1
+            dlog("Rahmen #\(c.id): \(len) Bytes")
             if len < 0 || len > TorChatPlugin.maxFrame { self.closeConn(c.id, announce: true); return }
             self.receiveExactly(c.nw, len) { body in
                 guard let body = body else { self.closeConn(c.id, announce: true); return }
@@ -718,4 +721,11 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req) { _ in }
     }
+}
+
+/// Protokoll nur in Entwickler-Bauten (Simulator-Selbsttest); in der installierbaren Version leer.
+@inline(__always) func dlog(_ text: @autoclosure () -> String) {
+    #if DEBUG
+    NSLog("UKI: %@", text())
+    #endif
 }
