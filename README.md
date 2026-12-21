@@ -1,12 +1,21 @@
 # UKI CHAT (Testversion)
 
-Anonymer Eins-zu-eins-Messenger für Android. Kontakt nur per gegenseitigem QR-Scan, Verbindung über das Tor-Netz, Ende-zu-Ende-verschlüsselt, nichts wird gespeichert.
+Anonymer Eins-zu-eins-Messenger für Android und iPhone. Kontakt nur per gegenseitigem QR-Scan, Verbindung über das Tor-Netz, Ende-zu-Ende-verschlüsselt, nichts wird gespeichert.
 
 ## Installation auf Android
 
 1. Unter **Actions → APK bauen** den neuesten erfolgreichen Lauf öffnen und unten `UKI-CHAT-test-apk` herunterladen (ZIP, darin die APK).
 2. APK auf das Handy kopieren und öffnen. Android fragt, ob Installationen aus dieser Quelle erlaubt sind: einmal erlauben.
 3. Für eine neue Testversion die alte vorher deinstallieren (jede Testversion hat einen eigenen Signaturschlüssel).
+
+## iPhone (Testversion)
+
+GitHub baut die iPhone-App bei jeder Änderung auf einem Mac in der Cloud (**Actions → iPhone-App bauen**). Das Ergebnis ist eine **unsignierte** Datei `UKI-CHAT-iPhone-unsigniert.ipa`. Apple lässt nur signierte Apps auf ein iPhone. Zwei Wege:
+
+- **Kostenlos mit eigener Apple-ID:** Ein PC-Programm (z. B. Sideloadly oder AltStore) signiert die IPA mit der eigenen Apple-ID und spielt sie per Kabel auf. Läuft nach 7 Tagen ab und muss dann neu aufgespielt werden. Nur für das eigene iPhone sinnvoll.
+- **Apple-Entwicklerkonto (99 € pro Jahr):** Dann kann GitHub eine signierte Version bauen und über TestFlight verteilen, auch an andere.
+
+Grenzen auf dem iPhone: iOS friert Apps im Hintergrund nach kurzer Zeit (meist etwa 30 Sekunden) ein. Die Tor-Verbindung hält deshalb nur, solange die App offen ist. Einzelne Bildschirmfotos kann iOS nicht sperren; im App-Umschalter und bei Bildschirmaufnahmen wird der Inhalt verdeckt.
 
 ## Aufbau
 
@@ -17,10 +26,14 @@ Anonymer Eins-zu-eins-Messenger für Android. Kontakt nur per gegenseitigem QR-S
 | Hintergrund | `KeepAliveService.java` | Hält die Verbindung offen, Benachrichtigung ohne Inhalt |
 | Bildschirmschutz | `MainActivity.java` | `FLAG_SECURE`: keine Bildschirmfotos |
 | APK-Bau | `.github/workflows/build-apk.yml` | Baut bei jedem Push eine signierte Release-APK |
+| iPhone: Tor-Transport | `ios/App/UkiTorChat/Sources/TorChatPlugin.swift` | Gleiche Schnittstelle wie unter Android, Tor über Tor.framework, Verbindungen über SOCKS5 |
+| iPhone: Bildschirmschutz | `ios/App/UkiTorChat/Sources/PrivacyShield.swift` | Verdeckt den Inhalt im App-Umschalter und bei Aufnahmen |
+| iPhone-Bau | `.github/workflows/build-ios.yml` | Baut eine unsignierte IPA auf einem macOS-Runner |
 
 ## Fremde Bausteine
 
 - [tor-android](https://github.com/guardianproject/tor-android) (Guardian Project) und jtorctl
+- [Tor.framework](https://github.com/iCepa/Tor.framework) (iCepa), MIT, für das iPhone
 - [jsQR](https://github.com/cozmo/jsQR) 1.4.0, Apache-2.0 (`www/vendor/jsQR.LICENSE`)
 - [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 1.4.4, MIT
 - [Capacitor](https://capacitorjs.com/) 7
