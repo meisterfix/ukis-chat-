@@ -38,7 +38,8 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "keepAwake", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "mediaStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "requestMedia", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "openSettings", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "openSettings", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "scanQR", returnType: CAPPluginReturnPromise)
     ]
 
     private static let virtualPort = 4747
@@ -742,6 +743,32 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
             AVCaptureDevice.requestAccess(for: media) { ok in call.resolve(["granted": ok]) }
         default:
             call.resolve(["granted": false])
+        }
+    }
+
+    /// Öffnet den nativen QR-Scanner. Antwort: {data} oder {cancelled: true} oder {error}.
+    @objc func scanQR(_ call: CAPPluginCall) {
+        let title = call.getString("title") ?? "Code scannen"
+        let present = {
+            DispatchQueue.main.async {
+                guard let vc = self.bridge?.viewController else { call.resolve(["error": "Keine Ansicht"]); return }
+                let scanner = QRScannerViewController(title: title) { text, error in
+                    if let t = text { call.resolve(["data": t]) }
+                    else if let e = error { call.resolve(["error": e]) }
+                    else { call.resolve(["cancelled": true]) }
+                }
+                vc.present(scanner, animated: true)
+            }
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            present()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { ok in
+                if ok { present() } else { call.resolve(["denied": true]) }
+            }
+        default:
+            call.resolve(["denied": true])
         }
     }
 

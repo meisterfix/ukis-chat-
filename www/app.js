@@ -1144,6 +1144,19 @@ async function startScan(title) {
       : 'Kein Kamerazugriff. Bitte die Kamera für diese App erlauben.';
     if (isIOS) $('scan-perm').hidden = false;
   };
+  if (isIOS && native.scanQR) {
+    // iPhone: nativer Scanner mit der iPhone-Kamera (zuverlässiger als die Kamera im Web-Teil)
+    $('scan-status').textContent = 'Kamera wird geöffnet …';
+    let r;
+    try { r = await native.scanQR({ title }); } catch (e) { r = { error: String(e && e.message || e) }; }
+    if (currentScreen !== 'screen-scan') return;
+    if (r.denied) { denied(); return; }
+    if (r.cancelled) { goBack(); return; }
+    if (r.error || !r.data) { $('scan-status').textContent = 'Kamera-Fehler: ' + (r.error || 'kein Code'); return; }
+    const ok = await onScanned(r.data);
+    if (!ok && currentScreen === 'screen-scan') startScan(title);
+    return;
+  }
   if (!(await ensureMedia('camera'))) { denied(); return; }
   if (currentScreen !== 'screen-scan') return;
   try {
