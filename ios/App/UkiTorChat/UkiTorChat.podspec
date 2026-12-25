@@ -13,5 +13,5 @@ Pod::Spec.new do |s|
   s.dependency 'Tor', '~> 409.15'
   # Selbsttest nur in Debug-Bauten (Simulator), nie in der installierbaren Version
   s.pod_target_xcconfig = { 'SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug]' => '$(inherited) DEBUG' }
-  s.frameworks = 'Network', 'UserNotifications', 'WebKit'
+  s.frameworks = 'Network', 'UserNotifications', 'WebKit', 'AVFoundation'
 end

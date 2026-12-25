@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import Network
+import AVFoundation
 import Security
 import WebKit
 import UserNotifications
@@ -34,7 +35,10 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "saveState", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "loadState", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearState", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "keepAwake", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "keepAwake", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "mediaStatus", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "requestMedia", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openSettings", returnType: CAPPluginReturnPromise)
     ]
 
     private static let virtualPort = 4747
@@ -706,6 +710,47 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Unter Android fragt das die Akku-Ausnahme an. iOS bietet so etwas für normale Apps nicht.
     @objc func keepAwake(_ call: CAPPluginCall) {
         call.resolve()
+    }
+
+    // MARK: - Kamera und Mikrofon
+
+    private static func statusText(_ s: AVAuthorizationStatus) -> String {
+        switch s {
+        case .authorized: return "granted"
+        case .denied: return "denied"
+        case .restricted: return "restricted"
+        case .notDetermined: return "prompt"
+        @unknown default: return "prompt"
+        }
+    }
+
+    @objc func mediaStatus(_ call: CAPPluginCall) {
+        call.resolve([
+            "camera": TorChatPlugin.statusText(AVCaptureDevice.authorizationStatus(for: .video)),
+            "microphone": TorChatPlugin.statusText(AVCaptureDevice.authorizationStatus(for: .audio))
+        ])
+    }
+
+    /// Fragt iOS einmal nach dem Zugriff. Danach erscheint die App in den iPhone-Einstellungen
+    /// mit einem Schalter für Kamera bzw. Mikrofon.
+    @objc func requestMedia(_ call: CAPPluginCall) {
+        let media: AVMediaType = call.getString("type") == "microphone" ? .audio : .video
+        switch AVCaptureDevice.authorizationStatus(for: media) {
+        case .authorized:
+            call.resolve(["granted": true])
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: media) { ok in call.resolve(["granted": ok]) }
+        default:
+            call.resolve(["granted": false])
+        }
+    }
+
+    /// Öffnet die Seite dieser App in den iPhone-Einstellungen.
+    @objc func openSettings(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            guard let url = URL(string: UIApplication.openSettingsURLString) else { call.reject("Keine Einstellungen"); return }
+            UIApplication.shared.open(url) { _ in call.resolve() }
+        }
     }
 
     // MARK: - Ton
