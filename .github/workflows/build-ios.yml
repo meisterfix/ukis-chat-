@@ -146,13 +146,38 @@ jobs:
           done
           echo "Ergebnis: $R" | tee selbsttest.txt
           xcrun simctl spawn "$UDID" log show --last 25m --style compact --predicate 'process == "App"' 2>/dev/null | grep -E "UKI:|rror" | tail -n 150 > app-log.txt || true
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
           case "$R" in "ENDE OK"*) exit 0;; *) exit 1;; esac
+
+      - name: Oberfläche durchklicken (Passwort, Menü, Code, Scanner)
+        if: always()
+        run: |
+          UDID="${UDID}"
+          xcrun simctl terminate "$UDID" chat.uki.app || true
+          xcrun simctl uninstall "$UDID" chat.uki.app || true
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/App.app
+          xcrun simctl launch "$UDID" chat.uki.app -ukiUiTest
+          DATA=$(xcrun simctl get_app_container "$UDID" chat.uki.app data)
+          mkdir -p ui
+          for i in $(seq 1 60); do
+            sleep 10
+            xcrun simctl io "$UDID" screenshot "ui/bild-$(printf %02d $i).png" >/dev/null 2>&1 || true
+            sips -Z 900 "ui/bild-$(printf %02d $i).png" >/dev/null 2>&1 || true
+            R=$(cat "$DATA/Documents/selftest.txt" 2>/dev/null || true)
+            case "$R" in ENDE*) break;; esac
+          done
+          sleep 3
+          xcrun simctl io "$UDID" screenshot ui/bild-zuletzt.png >/dev/null 2>&1 || true
+          sips -Z 900 ui/bild-zuletzt.png >/dev/null 2>&1 || true
+          echo "Oberfläche: $R" | tee oberflaeche.txt
+          case "$R" in *FEHLER*) exit 1;; ENDE*) exit 0;; *) exit 1;; esac
 
       - name: Ergebnis im Zweig ios-selbsttest ablegen
         if: always()
         run: |
           mkdir /tmp/st
-          cp selbsttest.txt startbildschirm.png app-log.txt /tmp/st/ 2>/dev/null || true
+          cp selbsttest.txt oberflaeche.txt startbildschirm.png app-log.txt /tmp/st/ 2>/dev/null || true
+          cp -R ui /tmp/st/ 2>/dev/null || true
           [ -f build-sim.log ] && grep -E -B2 -A6 "error:|\*\* BUILD" build-sim.log | tail -n 300 > /tmp/st/protokoll.txt || true
           cd /tmp/st
           git init -q -b ios-selbsttest

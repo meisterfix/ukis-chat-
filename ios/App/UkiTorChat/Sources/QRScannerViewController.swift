@@ -7,6 +7,7 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
     private let session = AVCaptureSession()
     private var preview: AVCaptureVideoPreviewLayer?
     private var finished = false
+    private var setupError: String?
     private let titleText: String
     private let onDone: (String?, String?) -> Void
 
@@ -27,12 +28,12 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
                 ?? AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else {
-            finish(nil, "Keine Kamera gefunden")
+            setupError = "Keine Kamera gefunden"
             return
         }
         session.addInput(input)
         let output = AVCaptureMetadataOutput()
-        guard session.canAddOutput(output) else { finish(nil, "Kamera nicht nutzbar"); return }
+        guard session.canAddOutput(output) else { setupError = "Kamera nicht nutzbar"; return }
         session.addOutput(output)
         output.setMetadataObjectsDelegate(self, queue: .main)
         if output.availableMetadataObjectTypes.contains(.qr) { output.metadataObjectTypes = [.qr] }
@@ -96,6 +97,12 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
         ])
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.session.startRunning() }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // Fehler erst melden, wenn die Ansicht fertig eingeblendet ist (sonst klappt das Schließen nicht).
+        if let e = setupError { finish(nil, e) }
     }
 
     override func viewDidLayoutSubviews() {

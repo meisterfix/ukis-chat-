@@ -15,9 +15,55 @@ open class UkiBridgeViewController: CAPBridgeViewController {
     // einen Rahmen hin und her. Ergebnis landet in Documents/selftest.txt, damit der Cloud-Bau es prüfen kann.
     override open func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        guard ProcessInfo.processInfo.arguments.contains("-ukiSelfTest"), !selfTestStarted else { return }
-        selfTestStarted = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.runSelfTest() }
+        let args = ProcessInfo.processInfo.arguments
+        guard !selfTestStarted else { return }
+        if args.contains("-ukiSelfTest") {
+            selfTestStarted = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.runSelfTest() }
+        } else if args.contains("-ukiUiTest") {
+            selfTestStarted = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.runUiTest() }
+        }
+    }
+
+    /// Geht die Oberfläche wie ein Mensch durch: Passwort festlegen, Menü, "Mein Code", Kanal-Passwort,
+    /// Code anzeigen (braucht Tor), dann "Code des Partners scannen" (im Simulator gibt es keine Kamera).
+    private func runUiTest() {
+        let js = """
+        (function(){
+          if (window.__ukiStarted || !window.Capacitor || document.readyState !== 'complete') return;
+          window.__ukiStarted = true;
+          const log = (t) => { window.__uki = (window.__uki ? window.__uki + ' > ' : '') + t; };
+          window.addEventListener('error', (e) => log('JS-FEHLER ' + e.message));
+          window.addEventListener('unhandledrejection', (e) => log('JS-FEHLER ' + (e.reason && e.reason.message || e.reason)));
+          const $ = (id) => document.getElementById(id);
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          const visible = (id) => { const el = $(id); return el && !el.closest('.screen').hidden; };
+          (async () => {
+            try {
+              await wait(1500);
+              if (visible('setup-btn')) {
+                $('setup-pw1').value = 'Sonne#Tisch27!blau'; $('setup-pw2').value = 'Sonne#Tisch27!blau';
+                $('setup-btn').click(); log('Passwort gesetzt');
+              }
+              for (let i = 0; i < 30 && !visible('btn-new'); i++) await wait(500);
+              log(visible('btn-new') ? 'Menue sichtbar' : 'FEHLER kein Menue');
+              await wait(3000);
+              $('btn-new').click(); await wait(1500);
+              log(visible('chpw-btn') ? 'Kanal-Passwort sichtbar' : 'FEHLER kein Kanal-Passwort');
+              $('chpw').value = 'Garten42'; $('chpw-btn').click();
+              for (let i = 0; i < 360 && $('show-next').hidden; i++) await wait(500);
+              log($('show-next').hidden ? 'FEHLER kein Code: ' + $('show-status').textContent : 'Code angezeigt');
+              await wait(4000);
+              $('show-next').click(); await wait(6000);
+              log('Scan: ' + $('scan-status').textContent);
+              log('ENDE');
+            } catch (e) { log('FEHLER ' + (e && e.message || e)); }
+          })();
+        })();
+        """
+        selfTestScript = js
+        pollSelfTest(0)
     }
 
     private var selfTestStarted = false
@@ -72,7 +118,7 @@ open class UkiBridgeViewController: CAPBridgeViewController {
         webView?.evaluateJavaScript("String(window.__uki) + ' | Fortschritt: ' + String(window.__ukiProgress)") { value, err in
             var text = (value as? String) ?? ("? " + String(describing: err))
             if text.hasPrefix("undefined") && !self.lastJsError.isEmpty { text += " | JS-Fehler: " + self.lastJsError }
-            let done = text.hasPrefix("OK") || text.hasPrefix("FEHLER") || n > 480
+            let done = text.hasPrefix("OK") || text.hasPrefix("FEHLER") || text.contains("ENDE") || n > 480
             let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("selftest.txt")
             try? ((done ? "ENDE " : "ZWISCHENSTAND ") + text).write(to: url, atomically: true, encoding: .utf8)
             if !done {
