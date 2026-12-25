@@ -225,7 +225,7 @@ function unlockAudio() {
   } catch (e) { audioCtx = null; }
 }
 function beep() {
-  if (native && document.hidden) return; // im Hintergrund spielt die Android-App den Systemton
+  if (native && document.hidden) return; // im Hintergrund spielt die App den Systemton (Android und iPhone)
   if (!audioCtx) return;
   const t0 = audioCtx.currentTime;
   [880, 1320].forEach((f, i) => {
@@ -246,6 +246,26 @@ function beep() {
 const isNative = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
 const native = isNative ? window.Capacitor.registerPlugin('TorChat') : null;
 const AppPlugin = isNative ? window.Capacitor.registerPlugin('App') : null;
+const isIOS = isNative && !!(window.Capacitor.getPlatform && window.Capacitor.getPlatform() === 'ios');
+
+// iPhone: Kamera/Mikrofon zuerst über iOS anfragen, damit die App in den Einstellungen erscheint
+// und der Nutzer den Zugriff dort später ändern kann. type: 'camera' | 'microphone'
+async function ensureMedia(type) {
+  if (!isIOS || !native.requestMedia) return true;
+  try { const r = await native.requestMedia({ type }); return !!r.granted; } catch (e) { return true; }
+}
+function openAppSettings() { if (isIOS && native.openSettings) native.openSettings().catch(() => {}); }
+const PERM_TEXT = { granted: 'erlaubt', denied: 'nicht erlaubt', prompt: 'noch nicht gefragt', restricted: 'gesperrt (Bildschirmzeit)' };
+async function refreshPerms() {
+  if (!isIOS || !native.mediaStatus) return;
+  try {
+    const r = await native.mediaStatus();
+    $('perm-cam').textContent = PERM_TEXT[r.camera] || r.camera;
+    $('perm-mic').textContent = PERM_TEXT[r.microphone] || r.microphone;
+    $('perm-cam-btn').hidden = r.camera !== 'prompt';
+    $('perm-mic-btn').hidden = r.microphone !== 'prompt';
+  } catch (e) { /* ignore */ }
+}
 
 // Jede Verbindung hat eine Nummer (conn). Erst wenn über eine Verbindung ein gültig verschlüsseltes
 // Paket ankommt, wird sie zur aktiven Verbindung; alle anderen werden geschlossen. So kann ein Fremder,
@@ -1117,10 +1137,32 @@ async function startScan(title) {
   $('scan-title').textContent = title;
   $('scan-status').textContent = 'Halte die Kamera auf den Code deines Partners.';
   const video = $('scan-video');
+  $('scan-perm').hidden = true;
+  const denied = () => {
+    $('scan-status').textContent = isIOS
+      ? 'Kein Kamerazugriff. Tippe unten, um die Kamera in den iPhone-Einstellungen zu erlauben.'
+      : 'Kein Kamerazugriff. Bitte die Kamera für diese App erlauben.';
+    if (isIOS) $('scan-perm').hidden = false;
+  };
+  if (isIOS && native.scanQR) {
+    // iPhone: nativer Scanner mit der iPhone-Kamera (zuverlässiger als die Kamera im Web-Teil)
+    $('scan-status').textContent = 'Kamera wird geöffnet …';
+    let r;
+    try { r = await native.scanQR({ title }); } catch (e) { r = { error: String(e && e.message || e) }; }
+    if (currentScreen !== 'screen-scan') return;
+    if (r.denied) { denied(); return; }
+    if (r.cancelled) { goBack(); return; }
+    if (r.error || !r.data) { $('scan-status').textContent = 'Kamera-Fehler: ' + (r.error || 'kein Code'); return; }
+    const ok = await onScanned(r.data);
+    if (!ok && currentScreen === 'screen-scan') startScan(title);
+    return;
+  }
+  if (!(await ensureMedia('camera'))) { denied(); return; }
+  if (currentScreen !== 'screen-scan') return;
   try {
     scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
   } catch (e) {
-    $('scan-status').textContent = 'Kein Kamerazugriff. Bitte die Kamera für diese App erlauben.';
+    denied();
     return;
   }
   video.srcObject = scanStream;
@@ -1155,6 +1197,7 @@ let rec = null;
 async function startRecording() {
   if (rec || !channel || !channel.keys) return;
   let stream;
+  if (!(await ensureMedia('microphone'))) { toast('Kein Mikrofonzugriff. Im Menü unter „Kamera & Mikrofon“ erlauben.', 4000); return; }
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { toast('Kein Mikrofonzugriff. Bitte erlauben.'); return; }
   const types = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus'];
   const mimeType = types.find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
@@ -1227,6 +1270,15 @@ function wire() {
   $('btn-new').onclick = () => startChannelFlow('A');
   $('btn-scan').onclick = () => startChannelFlow('B');
   $('btn-info').onclick = () => show('screen-info');
+  if (isIOS) {
+    $('btn-perms').hidden = false;
+    $('btn-perms').onclick = () => { show('screen-perms'); refreshPerms(); };
+    $('perm-cam-btn').onclick = async () => { await ensureMedia('camera'); refreshPerms(); };
+    $('perm-mic-btn').onclick = async () => { await ensureMedia('microphone'); refreshPerms(); };
+    $('perm-settings').onclick = openAppSettings;
+    $('scan-settings').onclick = openAppSettings;
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && currentScreen === 'screen-perms') refreshPerms(); });
+  }
   $('btn-reset').onclick = async () => {
     if (window.confirm('Wirklich alles löschen? Das Passwort wird entfernt und die App neu eingerichtet.')) await wipeEverything();
   };
@@ -1253,6 +1305,12 @@ async function goBack() {
   const prev = backStack.pop();
   if (prev && prev !== 'screen-chpw' && prev !== 'screen-scan' && prev !== 'screen-show') show(prev, { push: false });
   else goMenu();
+}
+
+if (native && window.Capacitor.getPlatform && window.Capacitor.getPlatform() === 'ios') {
+  // iPhone: iOS hält Apps im Hintergrund nur kurz wach und erlaubt keine Sperre für Bildschirmfotos.
+  const info = $('info-platform');
+  if (info) info.textContent = 'Auf dem iPhone hält die Verbindung nur, solange die App offen ist (nach dem Wechsel in eine andere App noch etwa 30 Sekunden). Danach friert iOS die App ein. Öffnest du sie wieder, verbindet sich der Kanal neu. Dafür liegt nur der Kanalschlüssel verschlüsselt im App-Speicher, nie die Nachrichten. Der erste Verbindungsaufbau über Tor dauert meist einige Sekunden bis etwa eine Minute. Im App-Umschalter und bei Bildschirmaufnahmen wird der Inhalt verdeckt; einzelne Bildschirmfotos kann iOS nicht verhindern. Öffne nur Dokumente, die du erwartest.';
 }
 
 if (native) {
