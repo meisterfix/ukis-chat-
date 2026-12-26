@@ -13,6 +13,10 @@ on:
       - '.github/workflows/build-apk.yml'
   workflow_dispatch:
 
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -98,6 +102,10 @@ jobs:
         run: |
           pip install --quiet --break-system-packages pillow pillow-heif || pip install --quiet pillow pillow-heif
           python3 -c "import pillow_heif; from PIL import Image; pillow_heif.register_heif_opener(); Image.linear_gradient('L').convert('RGB').resize((1200, 900)).save('foto.heic')"
+      - name: Alte Testversion holen (für den Test, dass sich die neue trotzdem installieren lässt)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download test-6 --repo "${{ github.repository }}" --pattern '*.apk' --output alt.apk
       - name: Emulator beschleunigen
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -113,7 +121,7 @@ jobs:
           ram-size: 4096M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: set -o pipefail; node test/android.test.js UKI-CHAT-test.apk steuerbar.apk foto.heic 2>&1 | tee android-${{ matrix.api }}.txt
+          script: set -o pipefail; node test/android.test.js UKI-CHAT-test.apk steuerbar.apk foto.heic alt.apk 2>&1 | tee android-${{ matrix.api }}.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

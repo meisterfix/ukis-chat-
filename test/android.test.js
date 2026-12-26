@@ -1,13 +1,13 @@
 /* Spielt die fertige APK auf einem Android-Gerät (Emulator oder Handy am Kabel) durch.
- * Aufruf: node test/android.test.js <echte APK> <Test-APK> [HEIC-Datei]
+ * Aufruf: node test/android.test.js <echte APK> <Test-APK> [HEIC-Datei] [alte APK]
  *  Teil 1: Die ECHTE APK, bedient wie von Hand: installieren, Passwort, "Mein Code", Code über Tor anzeigen.
  *  Teil 2: Die Test-APK (gleicher Code, aber von außen steuerbar): zwei Chats in einer App verbinden sich über
  *          das echte Tor-Netz, Text, Foto, Gruppe, Neustart mit Wiederherstellung. */
 'use strict';
 const { execFileSync } = require('child_process');
 const fs = require('fs');
-const [, , APK, TEST_APK, HEIC] = process.argv;
-const PKG = 'chat.uki.app', PW = 'sonnenblumenwiese';
+const [, , APK, TEST_APK, HEIC, OLD_APK] = process.argv;
+const PKG = 'chat.uki.messenger', PW = 'sonnenblumenwiese';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const adb = (...a) => execFileSync('adb', a, { encoding: 'utf8', maxBuffer: 64e6, timeout: 180000 });
 const tryAdb = (...a) => { try { return adb(...a); } catch (e) { return ''; } };
@@ -46,8 +46,10 @@ async function fill(i, text) {
 }
 async function realApk() {
   tryAdb('uninstall', PKG);
+  // Die alte Testversion ist noch auf dem Handy: Die neue muss sich trotzdem installieren lassen.
+  if (OLD_APK) log('alte Version zuerst: ' + adb('install', '-r', OLD_APK).trim().split('\n').pop());
   log('Installation: ' + adb('install', '-r', APK).trim().split('\n').pop());
-  adb('shell', 'am', 'start', '-W', '-n', PKG + '/.MainActivity');
+  adb('shell', 'am', 'start', '-W', '-n', PKG + '/chat.uki.app.MainActivity');
   await waitText(/^Passwort festlegen$/, 60); log('App startet, Passwort-Seite sichtbar');
   await fill(0, PW); await fill(1, PW);
   tap(await waitText(/^Passwort festlegen$/, 20));
@@ -94,7 +96,7 @@ async function until(expr, secs, what) {
 }
 async function testApk() {
   tryAdb('uninstall', PKG); adb('install', '-r', TEST_APK);
-  adb('shell', 'am', 'start', '-W', '-n', PKG + '/.MainActivity');
+  adb('shell', 'am', 'start', '-W', '-n', PKG + '/chat.uki.app.MainActivity');
   await attach();
   await js(`$('setup-pw1').value = $('setup-pw2').value = '${PW}'; setupPassword()`);
   await js(`window.__err = []; addEventListener('error', (e) => __err.push(e.message)); addEventListener('unhandledrejection', (e) => __err.push(String(e.reason && e.reason.message || e.reason)));
@@ -135,7 +137,7 @@ async function testApk() {
   const errs = await js('JSON.stringify(__err)'); if (errs !== '[]') throw new Error('Programmfehler: ' + errs);
   // App beenden wie durch Android und neu starten
   ws.close(); adb('shell', 'am', 'force-stop', PKG); await sleep(1500);
-  adb('shell', 'am', 'start', '-W', '-n', PKG + '/.MainActivity'); await attach();
+  adb('shell', 'am', 'start', '-W', '-n', PKG + '/chat.uki.app.MainActivity'); await attach();
   await js(`$('lock-pw').value = '${PW}'; tryUnlock()`);
   await until('chats.size === 4', 60, 'Chats wiederhergestellt'); log('nach Neustart sind alle 4 Chats wieder da');
   await until(`[...chats.values()].filter((c) => c.kind === 'direct').every((c) => onlineCount(c) === 1)`, 420, 'nach Neustart verbunden'); log('nach Neustart wieder verbunden');
