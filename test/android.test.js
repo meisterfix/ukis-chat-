@@ -149,9 +149,11 @@ async function testApk() {
 // Zur Fehlersuche: nur Zeilen der App selbst, dazu laufende Dienste
 function report() {
   const pid = alive().split(' ')[0];
+  console.log('App läuft: ' + !!pid);
   console.log(tryAdb('shell', 'dumpsys', 'webviewupdate').split('\n').slice(0, 4).join('\n'));
   console.log(tryAdb('shell', 'dumpsys', 'activity', 'services', PKG).split('\n').filter((l) => /ServiceRecord|startRequested|isForeground/.test(l)).join('\n'));
-  console.log(tryAdb('logcat', '-d').split('\n').filter((l) => (pid && l.includes(' ' + pid + ' ')) || /FATAL|tombstone|DEBUG +:|TorService|SIG[A-Z]{3}/.test(l)).slice(-160).join('\n'));
+  console.log(tryAdb('logcat', '-d').split('\n').filter((l) => (pid && l.includes(' ' + pid + ' ')) || /FATAL|tombstone|DEBUG +:|TorService|SIG[A-Z]{3}|chat\.uki/.test(l))
+    .filter((l) => !/getInfo|startProgressPolling|TorChatPlugin\$\$External|r8\$lambda/.test(l)).slice(-220).join('\n'));
 }
 
 (async () => {
