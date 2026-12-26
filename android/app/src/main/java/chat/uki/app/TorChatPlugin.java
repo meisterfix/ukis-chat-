@@ -617,9 +617,9 @@ public class TorChatPlugin extends Plugin {
     public void saveState(PluginCall call) {
         String id = call.getString("id", "");
         String data = call.getString("data", "");
-        Double exp = call.getDouble("expires");
-        if (!StateStore.validId(id) || data == null || data.length() > 2_000_000 || exp == null) { call.reject("Ungültig"); return; }
-        long expires = exp.longValue();
+        // Nicht getDouble: Die Uhrzeit kommt als Long an, und dafür liefert Capacitor dort null.
+        long expires = call.getData().optLong("expires", 0);
+        if (!StateStore.validId(id) || data == null || data.length() > 2_000_000 || expires <= 0) { call.reject("Ungültig"); return; }
         io.execute(() -> {
             try {
                 StateStore.save(getContext(), id, data, expires);
