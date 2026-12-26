@@ -54,12 +54,19 @@ async function fill(i, text) {
   adb('shell', 'input', 'text', text); await sleep(600);
   if (keyboard()) { adb('shell', 'input', 'keyevent', '4'); await sleep(1500); }
 }
+// Nur auf dem Emulator möglich (Root): Tor schreibt mit, was es tut. An der APK selbst ändert sich nichts.
+const TOR_DIR = `/data/data/${PKG}/app_TorService`;
+function torLog() {
+  tryAdb('root'); tryAdb('wait-for-device');
+  tryAdb('shell', `d=${TOR_DIR}; u=$(stat -c %u /data/data/${PKG}); mkdir -p $d && echo "Log [*]info file $d/diag.log" > $d/torrc && chown -R $u:$u $d && chmod 700 $d && restorecon -R $d`);
+}
 async function realApk() {
   tryAdb('shell', 'settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '1');
   tryAdb('uninstall', PKG);
   // Die alte Testversion ist noch auf dem Handy: Die neue muss sich trotzdem installieren lassen.
   if (OLD_APK) log('alte Version zuerst: ' + adb('install', '-r', OLD_APK).trim().split('\n').pop());
   log('Installation: ' + adb('install', '-r', APK).trim().split('\n').pop());
+  torLog();
   adb('shell', 'am', 'start', '-W', '-n', PKG + '/chat.uki.app.MainActivity');
   await waitText(/^Passwort festlegen$/, 60); log('App startet, Passwort-Seite sichtbar');
   await fill(0, PW); await fill(1, PW);
@@ -70,7 +77,7 @@ async function realApk() {
   await fill(fields - 1, 'Garten42');
   tap(await waitText(/^Weiter$/, 20));
   // Fortschritt mitschreiben, damit man sieht, wo Tor Zeit braucht
-  for (const end = Date.now() + 600000, seen = new Set(); ;) {
+  for (const end = Date.now() + 300000, seen = new Set(); ;) {
     const all = screen().map((n) => n.text).join(' ');
     if (/Code ist 10 Minuten/.test(all)) break;
     const p = (/(\d+) %/.exec(all) || [])[1]; if (p && !seen.has(p)) { seen.add(p); log('Tor ' + p + ' %'); }
@@ -170,10 +177,13 @@ async function testApk() {
 function report() {
   const pid = alive().split(' ')[0];
   console.log('App läuft: ' + !!pid);
+  const diag = tryAdb('shell', 'cat', TOR_DIR + '/diag.log').split('\n');
+  console.log('Tor-Protokoll (' + diag.length + ' Zeilen):\n' + diag.filter((l) => /\[(notice|warn|err)\]|consensus|networkstatus|decompress|signature/i.test(l)).slice(-150).join('\n'));
+  console.log(fs.readFileSync('/proc/cpuinfo', 'utf8').split('\n').find((l) => /model name/.test(l)));
   console.log(tryAdb('shell', 'dumpsys', 'webviewupdate').split('\n').slice(0, 4).join('\n'));
   console.log(tryAdb('shell', 'dumpsys', 'activity', 'services', PKG).split('\n').filter((l) => /ServiceRecord|startRequested|isForeground/.test(l)).join('\n'));
   console.log(tryAdb('logcat', '-d').split('\n').filter((l) => (pid && l.includes(' ' + pid + ' ')) || /FATAL|tombstone|DEBUG +:|TorService|SIG[A-Z]{3}|chat\.uki/.test(l))
-    .filter((l) => !/getInfo|startProgressPolling|TorChatPlugin\$\$External|r8\$lambda/.test(l)).slice(-220).join('\n'));
+    .filter((l) => !/getInfo|startProgressPolling|TorChatPlugin\$\$External|r8\$lambda/.test(l)).slice(-60).join('\n'));
 }
 
 (async () => {
