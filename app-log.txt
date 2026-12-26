@@ -1,0 +1,25 @@
+2026-12-26 15:18:20.651 Df App[11403:97ae] [com.apple.BoardServices:XPCErrors] [C:1] Alloc com.apple.frontboard.systemappservices
+2026-12-26 15:18:20.911 Df App[11403:97a6] [com.apple.BoardServices:XPCErrors] [C:2] Alloc com.apple.backboard.hid-services.xpc
+2026-12-26 15:18:22.785 Df App[11403:97a6] [com.apple.BoardServices:XPCErrors] [C:3] Alloc com.apple.inputservice.input-ui-host
+2026-12-26 15:18:22.787 Df App[11403:97a6] [com.apple.xpc:connection] [0x131ad9040] failed to do a bootstrap look-up: xpc_error=[3: No such process]
+2026-12-26 15:18:23.476 Df App[11403:97a6] [com.apple.xpc:connection] [0x131adb5c0] failed to do a bootstrap look-up: xpc_error=[3: No such process]
+2026-12-26 15:18:24.958 E  App[11403:97a6] [com.apple.WebKit:ResourceLoadStatistics] Failed to request known fingerprinting scripts from WebPrivacy: Error Domain=WebPrivacyErrorDomain Code=1001 "List data not found" UserInfo={NSLocalizedDescription=List data not found}
+2026-12-26 15:18:25.336 E  App[11403:97bc] [com.apple.TextInputUI:CandidateGeneration] Attempted to update accumulator from source type: 0, after completion has already been called for token:[A33D6533]. This is an error and will be ignored.
+2026-12-26 15:18:25.580 Df App[11403:97b1] [com.apple.AppSSO:SOClient] configurationWithCompletion: success = YES, error = (null)
+2026-12-26 15:18:31.794 Df App[11403:97a6] [com.apple.xpc:connection] [0x131a20140] failed to do a bootstrap look-up: xpc_error=[3: No such process]
+2026-12-26 15:19:16.167 Df App[11403:a981] (Foundation) UKI: Empfang bereit auf Port 50246
+2026-12-26 15:19:16.292 Df App[11403:a981] (Foundation) UKI: Empfang bereit auf Port 50248
+2026-12-26 15:19:23.868 Df App[11403:97ac] (Foundation) UKI: eingehende Verbindung
+2026-12-26 15:19:23.885 Df App[11403:97ac] (Foundation) UKI: eingehend #1: preparing
+2026-12-26 15:19:23.885 Df App[11403:97ac] (Foundation) UKI: eingehend #1: ready
+2026-12-26 15:19:24.213 Df App[11403:97b6] (Foundation) UKI: Rahmen #2: 90 Bytes
+2026-12-26 15:19:24.291 Df App[11403:97ac] (Foundation) UKI: Rahmen #1: 90 Bytes
+2026-12-26 15:19:24.493 Df App[11403:97ac] (Foundation) UKI: Rahmen #2: 90 Bytes
+2026-12-26 15:19:24.771 Df App[11403:97b6] (Foundation) UKI: Rahmen #1: 111 Bytes
+2026-12-26 15:19:24.874 Df App[11403:97ac] [com.apple.UserNotifications:Connections] [chat.uki.app] Added notification request: [ hasError: 0 hasCompletionHandler: 1 ]
+2026-12-26 15:19:24.989 Df App[11403:97ac] (Foundation) UKI: Rahmen #2: 71 Bytes
+2026-12-26 15:19:26.055 Df App[11403:97b6] (Foundation) UKI: Rahmen #2: 12050 Bytes
+2026-12-26 15:19:26.324 Df App[11403:97b9] [com.apple.UserNotifications:Connections] [chat.uki.app] Added notification request: [ hasError: 0 hasCompletionHandler: 1 ]
+2026-12-26 15:19:26.523 Df App[11403:97b9] (Foundation) UKI: Rahmen #1: 71 Bytes
+2026-12-26 15:19:32.494 Df App[11403:97ac] (Foundation) UKI: Rahmen #2: 89 Bytes
+2026-12-26 15:19:32.500 Df App[11403:97b9] (Foundation) UKI: Rahmen #1: 89 Bytes
