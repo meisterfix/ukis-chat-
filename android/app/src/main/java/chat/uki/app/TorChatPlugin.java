@@ -13,6 +13,8 @@ import android.graphics.BitmapFactory;
 import android.graphics.ImageDecoder;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
@@ -82,6 +84,10 @@ public class TorChatPlugin extends Plugin {
     private ServiceConnection serviceConnection;
     private BroadcastReceiver statusReceiver;
     private volatile boolean torOn = false;
+    // Eigene Steuerverbindung zu Tor, falls die Bibliothek ihre aufgibt (sie wartet nur 10 Sekunden).
+    private volatile TorControlConnection ownControl;
+    private volatile LocalSocket ownControlSocket;
+    private volatile int ownSocksPort = -1;
     /** Eine eigene Tor-Adresse (eine je Chat) mit ihrem lokalen Empfang. */
     private static final class Onion {
         final String host;
@@ -152,9 +158,46 @@ public class TorChatPlugin extends Plugin {
                     torOn = false;
                 }
             };
+            // Rest eines früheren Laufs, sonst hält die Bibliothek ihn für das neue Tor
+            controlSocketFile(ctx).delete();
+            TorService.socksPort = -1;
             ctx.bindService(new Intent(ctx, TorService.class), serviceConnection, Context.BIND_AUTO_CREATE);
         } else if (torOn) {
             torIsReady();
+        }
+    }
+
+    private static File controlSocketFile(Context ctx) {
+        return new File(ctx.getDir(TorService.class.getSimpleName(), Context.MODE_PRIVATE), "data/ControlSocket");
+    }
+
+    private TorControlConnection control() {
+        TorControlConnection own = ownControl;
+        TorService t = torService;
+        return own != null ? own : t != null ? t.getTorControlConnection() : null;
+    }
+
+    private int socksPort() {
+        TorService t = torService;
+        return ownControl != null ? ownSocksPort : t != null ? t.getSocksPort() : -1;
+    }
+
+    /** Auf langsamen Handys legt Tor seine Steuerung erst nach über 10 Sekunden an. Dann hier selbst verbinden. */
+    private void openOwnControl() throws IOException {
+        LocalSocket ls = new LocalSocket();
+        try {
+            ls.connect(new LocalSocketAddress(controlSocketFile(getContext()).getAbsolutePath(), LocalSocketAddress.Namespace.FILESYSTEM));
+            TorControlConnection c = new TorControlConnection(ls.getInputStream(), ls.getOutputStream());
+            c.launchThread(true);
+            c.authenticate(new byte[0]);
+            Matcher m = Pattern.compile(":(\\d+)\"").matcher(String.valueOf(c.getInfo("net/listeners/socks")));
+            if (!m.find()) throw new IOException("Kein SOCKS-Port");
+            ownSocksPort = Integer.parseInt(m.group(1));
+            ownControlSocket = ls;
+            ownControl = c;
+        } catch (IOException e) {
+            try { ls.close(); } catch (IOException ignored) { }
+            throw e;
         }
     }
 
@@ -165,25 +208,33 @@ public class TorChatPlugin extends Plugin {
             Pattern p = Pattern.compile("PROGRESS=(\\d+)");
             Pattern s = Pattern.compile("SUMMARY=\"([^\"]*)\"");
             int last = -1;
+            long begin = System.currentTimeMillis();
             while (progressRunning && !torOn) {
                 try {
-                    TorService t = torService;
-                    String phase = t != null ? t.getInfo("status/bootstrap-phase") : null;
-                    if (phase != null) {
-                        Matcher m = p.matcher(phase);
-                        if (m.find()) {
-                            int prog = Integer.parseInt(m.group(1));
-                            if (prog != last) {
-                                last = prog;
-                                JSObject ev = new JSObject();
-                                ev.put("progress", Math.min(prog, 99));
-                                Matcher ms = s.matcher(phase);
-                                ev.put("summary", ms.find() ? ms.group(1) : "");
-                                notifyListeners("progress", ev);
-                            }
-                        }
-                    }
                     Thread.sleep(700);
+                    TorControlConnection c = control();
+                    if (c == null) {
+                        if (System.currentTimeMillis() - begin > 13000 && controlSocketFile(getContext()).exists()) openOwnControl();
+                        continue;
+                    }
+                    // Erst fragen, wenn die Anmeldung an der Steuerung durch ist
+                    if (socksPort() <= 0) continue;
+                    String phase = c.getInfo("status/bootstrap-phase");
+                    Matcher m = p.matcher(phase == null ? "" : phase);
+                    if (!m.find()) continue;
+                    int prog = Integer.parseInt(m.group(1));
+                    if (prog >= 100) {
+                        // Nicht allein auf die Meldung der Bibliothek verlassen: Sie kann verpasst werden.
+                        synchronized (pendingStart) { if (torOn) break; torOn = true; }
+                        torIsReady();
+                    } else if (prog != last) {
+                        last = prog;
+                        JSObject ev = new JSObject();
+                        ev.put("progress", prog);
+                        Matcher ms = s.matcher(phase);
+                        ev.put("summary", ms.find() ? ms.group(1) : "");
+                        notifyListeners("progress", ev);
+                    }
                 } catch (InterruptedException e) {
                     break;
                 } catch (Exception ignored) {
@@ -223,9 +274,8 @@ public class TorChatPlugin extends Plugin {
             try {
                 Onion o;
                 synchronized (this) {
-                    TorService t = torService;
-                    if (t == null || !torOn) throw new IOException("Tor ist nicht bereit");
-                    TorControlConnection control = t.getTorControlConnection();
+                    if (!torOn) throw new IOException("Tor ist nicht bereit");
+                    TorControlConnection control = control();
                     if (control == null) throw new IOException("Tor-Steuerung nicht bereit");
                     ss = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
                     Map<Integer, String> ports = new HashMap<>();
@@ -264,8 +314,8 @@ public class TorChatPlugin extends Plugin {
         try { o.server.close(); } catch (IOException ignored) { }
         for (Conn c : conns.values()) if (o.host.equals(c.local)) closeConn(c.id, false);
         try {
-            TorService t = torService;
-            if (t != null && t.getTorControlConnection() != null) t.getTorControlConnection().delOnion(o.host.replace(".onion", ""));
+            TorControlConnection control = control();
+            if (control != null) control.delOnion(o.host.replace(".onion", ""));
         } catch (Exception ignored) { }
     }
 
@@ -293,9 +343,8 @@ public class TorChatPlugin extends Plugin {
         }
         io.execute(() -> {
             try {
-                TorService t = torService;
-                if (t == null || !torOn) throw new IOException("Tor ist nicht bereit");
-                int socksPort = t.getSocksPort();
+                if (torService == null || !torOn) throw new IOException("Tor ist nicht bereit");
+                int socksPort = socksPort();
                 if (socksPort <= 0) throw new IOException("Kein SOCKS-Port");
                 Socket s = new Socket(new Proxy(Proxy.Type.SOCKS, new InetSocketAddress("127.0.0.1", socksPort)));
                 try {
@@ -447,6 +496,13 @@ public class TorChatPlugin extends Plugin {
         if (serviceConnection != null) {
             try { ctx.unbindService(serviceConnection); } catch (Exception ignored) { }
             serviceConnection = null;
+        }
+        TorControlConnection own = ownControl;
+        if (own != null) {
+            try { own.shutdownTor(TorControlCommands.SIGNAL_SHUTDOWN); } catch (Exception ignored) { }
+            try { ownControlSocket.close(); } catch (Exception ignored) { }
+            ownControl = null;
+            ownSocksPort = -1;
         }
         try { ctx.stopService(new Intent(ctx, TorService.class)); } catch (Exception ignored) { }
         if (statusReceiver != null) {
