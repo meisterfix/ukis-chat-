@@ -74,6 +74,8 @@ async function attach() {
       ws = new WebSocket(p.webSocketDebuggerUrl);
       await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('ws')); });
       ws.onmessage = (e) => { const m = JSON.parse(e.data); if (waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } };
+      // Bricht die Steuerung ab (App abgestürzt), ist das ein Fehler und kein stilles Ende.
+      ws.onclose = () => { for (const f of waiting.values()) f({ error: 'Verbindung zur App abgebrochen' }); waiting.clear(); };
       if (await js('document.readyState') === 'complete' && await js('typeof chats') === 'object') return;
     } catch (e) { if (i === 59) throw e; }
     await sleep(1000);
@@ -82,6 +84,7 @@ async function attach() {
 }
 function js(expr) {
   return new Promise((ok, no) => {
+    if (ws.readyState !== 1) { no(new Error('App nicht erreichbar')); return; }
     const id = ++nr; waiting.set(id, (m) => {
       const r = m.result || {};
       if (m.error || r.exceptionDetails) no(new Error(JSON.stringify(m.error || (r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text)));
@@ -143,11 +146,20 @@ async function testApk() {
   await until(`[...chats.values()].filter((c) => c.kind === 'direct').every((c) => onlineCount(c) === 1)`, 420, 'nach Neustart verbunden'); log('nach Neustart wieder verbunden');
 }
 
+// Zur Fehlersuche: nur Zeilen der App selbst, dazu laufende Dienste
+function report() {
+  const pid = alive().split(' ')[0];
+  console.log(tryAdb('shell', 'dumpsys', 'webviewupdate').split('\n').slice(0, 4).join('\n'));
+  console.log(tryAdb('shell', 'dumpsys', 'activity', 'services', PKG).split('\n').filter((l) => /ServiceRecord|startRequested|isForeground/.test(l)).join('\n'));
+  console.log(tryAdb('logcat', '-d').split('\n').filter((l) => (pid && l.includes(' ' + pid + ' ')) || /FATAL|tombstone|DEBUG +:|TorService|SIG[A-Z]{3}/.test(l)).slice(-160).join('\n'));
+}
+
 (async () => {
   let bad = 0;
+  process.exitCode = 1; // nur ein vollständiger Durchlauf zählt als bestanden
   tryAdb('logcat', '-c');
   for (const [name, fn] of [['echte APK', realApk], ['Test-APK', testApk]]) {
-    try { log('--- ' + name); await fn(); log('OK: ' + name); } catch (e) { bad = 1; log(`FEHLER (${name}): ${e.message}`); console.log(tryAdb('logcat', '-d', '-t', '4000').split('\n').filter((l) => /AndroidRuntime|FATAL|chat\.uki|UKI|Tor|Capacitor|chromium/i.test(l)).slice(-80).join('\n')); }
+    try { log('--- ' + name); await fn(); log('OK: ' + name); } catch (e) { bad = 1; log(`FEHLER (${name}): ${e.message}`); report(); }
   }
   process.exit(bad);
 })();

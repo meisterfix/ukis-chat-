@@ -1381,7 +1381,7 @@ function showChat(chat) {
   shown = chat;
   chat.unread = 0;
   const box = $('messages');
-  box.replaceChildren(chat.el);
+  box.textContent = ''; box.appendChild(chat.el);
   $('emoji-panel').hidden = true;
   const direct = chat.kind === 'direct';
   $('chat-members').hidden = direct;
@@ -1394,12 +1394,12 @@ function showChat(chat) {
   refreshState(chat);
   scrollDown(chat);
 }
-function leaveChatView() { stopRecording(true); shown = null; $('messages').replaceChildren(); $('input').value = ''; autoGrow(); goMenu(); }
+function leaveChatView() { stopRecording(true); shown = null; $('messages').textContent = ''; $('input').value = ''; autoGrow(); goMenu(); }
 
 function renderMenu() {
   if (currentScreen !== 'screen-menu') return;
   const box = $('chat-list');
-  box.replaceChildren();
+  box.textContent = '';
   $('chat-list-head').hidden = !chats.size;
   for (const chat of [...chats.values()].sort((a, b) => b.lastMsgAt - a.lastMsgAt)) {
     const st = stateOf(chat);
@@ -1730,13 +1730,13 @@ async function closeChat(chat, { notify = true, silent = false } = {}) {
   chat.invites.clear(); chat.offers.clear(); chat.roster.clear(); chat.seen.clear();
   wipeBytes(chat.secret);
   chat.secret = null; chat.kp = null; chat.pw = null; chat.onionKey = null;
-  chat.el.replaceChildren();
+  chat.el.textContent = '';
   if (setup === chat) setup = null;
   if (chat.myAddr) transport.closeAddress(chat.myAddr).catch(() => {});
   if (!chats.size) transport.clearFiles().catch(() => {});
   if (shown === chat) {
     stopRecording(true); closeViewer();
-    shown = null; $('messages').replaceChildren(); $('input').value = '';
+    shown = null; $('messages').textContent = ''; $('input').value = '';
     $('invite-qr').innerHTML = '';
     if (!silent && isUnlocked) goMenu();
   } else renderMenu();
