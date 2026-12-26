@@ -69,14 +69,16 @@ async function realApk() {
   const fields = screen().filter((n) => /EditText/.test(n.cls)).length;
   await fill(fields - 1, 'Garten42');
   tap(await waitText(/^Weiter$/, 20));
-  if (/ndk_translation.*version 0\.2\.2/.test(tryAdb('logcat', '-d'))) {
-    // Android 11 im Emulator übersetzt den Handy-Code (ARM) mit einer frühen Version, in der Tor nicht über die ersten
-    // Prozent hinauskommt. Echte Handys übersetzen nichts. Hier zählt deshalb nur, dass Tor startet und Fortschritt meldet;
-    // den ganzen Weg über Tor prüft auf Android 11 Teil 2 mit gleichem Code, passend zum Emulator gebaut.
-    await waitText(/[1-9]\d? %|Code ist 10 Minuten/, 300); log('Tor startet in der echten APK (vollständige Verbindung hier nur in Teil 2 geprüft)');
-  } else {
-    await waitText(/Code ist 10 Minuten/, 300); log('Tor läuft in der echten APK, Code wird angezeigt');
+  // Fortschritt mitschreiben, damit man sieht, wo Tor Zeit braucht
+  for (const end = Date.now() + 600000, seen = new Set(); ;) {
+    const all = screen().map((n) => n.text).join(' ');
+    if (/Code ist 10 Minuten/.test(all)) break;
+    const p = (/(\d+) %/.exec(all) || [])[1]; if (p && !seen.has(p)) { seen.add(p); log('Tor ' + p + ' %'); }
+    if (!alive()) throw new Error('App beendet');
+    if (Date.now() > end) throw new Error('Tor nicht fertig: ' + all.slice(0, 600));
+    await sleep(2000);
   }
+  log('Tor läuft in der echten APK, Code wird angezeigt');
   if (!alive()) throw new Error('App beendet');
 }
 

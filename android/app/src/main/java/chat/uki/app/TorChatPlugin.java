@@ -209,6 +209,7 @@ public class TorChatPlugin extends Plugin {
             Pattern s = Pattern.compile("SUMMARY=\"([^\"]*)\"");
             int last = -1;
             long begin = System.currentTimeMillis();
+            long moved = begin, patience = 75000;
             while (progressRunning && !torOn) {
                 try {
                     Thread.sleep(700);
@@ -223,6 +224,15 @@ public class TorChatPlugin extends Plugin {
                     Matcher m = p.matcher(phase == null ? "" : phase);
                     if (!m.find()) continue;
                     int prog = Integer.parseInt(m.group(1));
+                    long now = System.currentTimeMillis();
+                    if (prog != last) moved = now;
+                    else if (now - moved > patience) {
+                        // Hängt an einer langsamen Gegenstelle: Verbindungen trennen, Tor sucht sich dann neue.
+                        moved = now;
+                        patience *= 2;
+                        c.setConf("DisableNetwork", "1");
+                        c.setConf("DisableNetwork", "0");
+                    }
                     if (prog >= 100) {
                         // Nicht allein auf die Meldung der Bibliothek verlassen: Sie kann verpasst werden.
                         synchronized (pendingStart) { if (torOn) break; torOn = true; }
