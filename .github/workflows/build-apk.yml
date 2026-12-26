@@ -2,7 +2,14 @@ name: APK bauen
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'claude/**']
+    paths:
+      - 'android/**'
+      - 'www/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'capacitor.config.json'
+      - '.github/workflows/build-apk.yml'
   workflow_dispatch:
 
 permissions:
@@ -55,7 +62,8 @@ jobs:
           path: UKI-CHAT-test.apk
           retention-days: 14
 
-      - name: APK als Download-Version veröffentlichen
+      - name: APK als Download-Version veröffentlichen (nur Hauptzweig)
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

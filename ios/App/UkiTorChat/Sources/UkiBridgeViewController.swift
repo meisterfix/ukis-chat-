@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import ImageIO
 import Capacitor
 
 /// Startansicht der App. Meldet das eigene Tor-Plugin bei Capacitor an.
@@ -48,6 +49,13 @@ open class UkiBridgeViewController: CAPBridgeViewController {
               }
               for (let i = 0; i < 30 && !visible('btn-new'); i++) await wait(500);
               log(visible('btn-new') ? 'Menue sichtbar' : 'FEHLER kein Menue');
+              // HEIC-Foto wie aus der iPhone-Kamera: muss als normales JPEG herauskommen
+              if (window.__ukiHeic) {
+                const j = await toJpeg(new File([unb64(window.__ukiHeic)], 'IMG_1.HEIC', { type: 'image/heic' }));
+                const n = await native.toJpeg({ data: window.__ukiHeic, max: 2560 });
+                const good = (b) => b && b[0] === 0xff && b[1] === 0xd8;
+                log(good(j) && good(unb64(n.data)) ? 'HEIC zu JPEG ok' : 'FEHLER HEIC');
+              } else log('HEIC nicht geprüft');
               await wait(3000);
               $('btn-new').click(); await wait(1500);
               log(visible('chpw-btn') ? 'Kanal-Passwort sichtbar' : 'FEHLER kein Kanal-Passwort');
@@ -62,8 +70,19 @@ open class UkiBridgeViewController: CAPBridgeViewController {
           })();
         })();
         """
-        selfTestScript = js
+        selfTestScript = "window.__ukiHeic = '\(testHeic())';" + js
         pollSelfTest(0)
+    }
+
+    /// Kleines Testfoto im Apple-Format HEIC (leer, falls der Simulator es nicht erzeugen kann).
+    private func testHeic() -> String {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 240)).image { c in
+            UIColor.orange.setFill(); c.fill(CGRect(x: 0, y: 0, width: 320, height: 240))
+        }
+        let data = NSMutableData()
+        guard let cg = img.cgImage, let d = CGImageDestinationCreateWithData(data, "public.heic" as CFString, 1, nil) else { return "" }
+        CGImageDestinationAddImage(d, cg, nil)
+        return CGImageDestinationFinalize(d) ? (data as Data).base64EncodedString() : ""
     }
 
     private var selfTestStarted = false
@@ -85,14 +104,18 @@ open class UkiBridgeViewController: CAPBridgeViewController {
           });
           (async () => {
             try {
-              const r = await T.start();
+              await T.start();
+              // Zwei eigene Adressen wie bei zwei Chats: von der einen zur anderen verbinden.
+              const r = await T.addOnion({});
+              const r2 = await T.addOnion({});
+              if (r.address === r2.address) throw new Error('Adressen gleich');
               addr = r.address;
               window.__uki = 'Onion bereit nach ' + Math.round((Date.now() - t0) / 1000) + ' s';
               let lastErr = '';
               for (let i = 0; i < 12; i++) {
                 const ta = Date.now();
                 window.__uki = 'Onion bereit, Verbindungsversuch ' + (i + 1) + (lastErr ? ' (vorher: ' + lastErr + ')' : '');
-                try { await T.connect({ address: r.address }); lastErr = ''; window.__uki = 'verbunden nach ' + Math.round((Date.now() - t0) / 1000) + ' s, Verbindungen: ' + conns.length; break; }
+                try { await T.connect({ local: r2.address, address: r.address }); lastErr = ''; window.__uki = 'verbunden nach ' + Math.round((Date.now() - t0) / 1000) + ' s, Verbindungen: ' + conns.length; break; }
                 catch (e) { lastErr = String(e && e.message || e) + ' nach ' + Math.round((Date.now() - ta) / 1000) + ' s'; await new Promise((s) => setTimeout(s, 10000)); }
               }
               if (lastErr) { window.__uki = 'FEHLER verbinden: ' + lastErr; return; }

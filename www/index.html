@@ -32,6 +32,8 @@
       <symbol id="i-smile" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8 14.5c1 1.3 2.4 2 4 2s3-.7 4-2M9 9.5v.01M15 9.5v.01"/></g></symbol>
       <symbol id="i-mic" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
       <symbol id="i-send" viewBox="0 0 24 24"><path fill="currentColor" d="M3.4 20.4 21 12 3.4 3.6 3.4 10l12 2-12 2z"/></symbol>
+      <symbol id="i-group" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c.4-3.4 2.8-5.4 6-5.4s5.6 2 6 5.4M15.5 5.2a3.2 3.2 0 0 1 0 5.6M17.5 14c2 .8 3.2 2.5 3.5 5"/></g></symbol>
+      <symbol id="i-key" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15.5" r="4"/><path d="M11 12.5 19.5 4M16 7.5l2.5 2.5M13.5 10l1.5 1.5"/></g></symbol>
       <symbol id="i-cam" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 8h3l2-3h6l2 3h3v11H4zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z"/></symbol>
       <symbol id="i-shield" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3zM9 12l2 2 4-4"/></symbol>
     </defs>
@@ -76,14 +78,27 @@
         <svg><use href="#i-shield"/></svg>
         <div><b>Geschützt</b><br><span class="muted small">Ende-zu-Ende-verschlüsselt · anonym über Tor · nichts wird gespeichert</span></div>
       </div>
+      <h2 id="chat-list-head" class="list-head" hidden>Deine Chats</h2>
+      <div id="chat-list" class="chat-list"></div>
+      <h2 class="list-head">Neuer Chat</h2>
       <button id="btn-new" class="tile">
         <span class="tile-icon violet"><svg><use href="#i-qr"/></svg></span>
-        <span><b>Mein Code</b><br><span class="muted small">Neuen Kanal öffnen und deinen Code zeigen</span></span>
+        <span><b>Mein Code</b><br><span class="muted small">Chat zu zweit öffnen und deinen Code zeigen</span></span>
       </button>
       <button id="btn-scan" class="tile">
         <span class="tile-icon cyan"><svg><use href="#i-scan"/></svg></span>
         <span><b>Code scannen</b><br><span class="muted small">Den Code deines Partners scannen</span></span>
       </button>
+      <h2 class="list-head">Gruppe</h2>
+      <button id="btn-gnew" class="tile">
+        <span class="tile-icon violet"><svg><use href="#i-group"/></svg></span>
+        <span><b>Neue Gruppe</b><br><span class="muted small">Geschlossene Gruppe gründen und Leute aufnehmen</span></span>
+      </button>
+      <button id="btn-gjoin" class="tile">
+        <span class="tile-icon cyan"><svg><use href="#i-key"/></svg></span>
+        <span><b>Gruppe beitreten</b><br><span class="muted small">Den Code des Gründers vor Ort scannen</span></span>
+      </button>
+      <h2 class="list-head">App</h2>
       <button id="btn-info" class="tile">
         <span class="tile-icon blue"><svg><use href="#i-info"/></svg></span>
         <span><b>So funktioniert es</b><br><span class="muted small">Schutz, Löschung und Tipps</span></span>
@@ -105,6 +120,7 @@
     <div class="center-card">
       <div class="step-icon"><svg><use href="#i-lock"/></svg></div>
       <p class="muted">Vereinbart ein gemeinsames Kanal-Passwort und sagt es euch mündlich. Beide müssen dasselbe eingeben, sonst öffnet sich der Kanal nicht.</p>
+      <label class="field">Name für diesen Chat (nur auf deinem Handy)<input id="chname" type="text" maxlength="24" autocomplete="off" spellcheck="false"></label>
       <input id="chpw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Kanal-Passwort">
       <p id="chpw-error" class="error" hidden></p>
       <button id="chpw-btn" class="primary">Weiter</button>
@@ -157,16 +173,66 @@
     </div>
   </section>
 
+  <!-- Neue Gruppe -->
+  <section id="screen-group-new" class="screen" hidden>
+    <header class="bar"><button class="icon back" data-back><svg><use href="#i-back"/></svg></button><span class="title">Neue Gruppe</span></header>
+    <div class="center-card">
+      <div class="step-icon"><svg><use href="#i-group"/></svg></div>
+      <label class="field">Name der Gruppe<input id="gn-name" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="z. B. Freunde"></label>
+      <label class="field">Dein Spitzname in der Gruppe<input id="gn-alias" type="text" maxlength="24" autocomplete="off" spellcheck="false"></label>
+      <label class="field">Gruppen-Passwort<input id="gn-pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="mindestens 6 Zeichen"></label>
+      <p id="gn-error" class="error" hidden></p>
+      <button id="gn-btn" class="primary">Gruppe erstellen</button>
+      <p class="muted small">Sag das Passwort jedem persönlich. Ohne Passwort hilft auch ein abfotografierter Code nicht. Höchstens 10 Mitglieder.</p>
+    </div>
+  </section>
+
+  <!-- Mitglied einladen -->
+  <section id="screen-invite" class="screen" hidden>
+    <header class="bar"><button class="icon back" data-back><svg><use href="#i-back"/></svg></button><span class="title">Mitglied einladen</span></header>
+    <div class="center-card">
+      <p class="muted">Lass die neue Person diesen Code direkt von deinem Bildschirm scannen (im Menü „Gruppe beitreten“). Der Code gilt nur für eine Person.</p>
+      <div id="invite-qr" class="qr-box"></div>
+      <p class="muted small" id="invite-status"></p>
+      <button id="invite-new" class="secondary">Neuer Code für die nächste Person</button>
+      <button class="secondary" data-back>Zur Gruppe</button>
+    </div>
+  </section>
+
+  <!-- Gruppe beitreten -->
+  <section id="screen-group-join" class="screen" hidden>
+    <header class="bar"><button class="icon back" data-back><svg><use href="#i-back"/></svg></button><span class="title">Gruppe beitreten</span></header>
+    <div class="center-card">
+      <div class="step-icon"><svg><use href="#i-key"/></svg></div>
+      <label class="field">Dein Spitzname in der Gruppe<input id="gj-alias" type="text" maxlength="24" autocomplete="off" spellcheck="false"></label>
+      <label class="field">Gruppen-Passwort<input id="gj-pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sagt dir der Gründer"></label>
+      <p id="gj-error" class="error" hidden></p>
+      <button id="gj-scan" class="primary">Gruppen-Code scannen</button>
+    </div>
+  </section>
+
+  <!-- Mitglieder -->
+  <section id="screen-members" class="screen" hidden>
+    <header class="bar"><button class="icon back" data-back><svg><use href="#i-back"/></svg></button><span class="title" id="members-title">Mitglieder</span></header>
+    <div class="info">
+      <button id="members-invite" class="primary">Mitglied einladen</button>
+      <div id="members-list" class="chat-list"></div>
+      <p class="muted small">Die Symbole gelten jeweils zwischen dir und dieser Person. Stehen bei ihr neben deinem Namen dieselben, hört niemand mit.</p>
+    </div>
+  </section>
+
   <!-- Chat -->
   <section id="screen-chat" class="screen" hidden>
     <header class="bar">
-      <button id="chat-leave" class="icon" title="Kanal verlassen"><svg><use href="#i-close"/></svg></button>
+      <button id="chat-back" class="icon" title="Zu den Chats"><svg><use href="#i-back"/></svg></button>
       <div class="chat-head">
-        <span class="title">Partner</span>
+        <span id="chat-title" class="title">Chat</span>
         <span id="chat-state" class="state">verbunden</span>
       </div>
-      <span id="chat-fp" class="fp" title="Sicherheits-Symbole"></span>
+      <button id="chat-members" class="icon" title="Mitglieder" hidden><svg><use href="#i-group"/></svg></button>
+      <button id="chat-leave" class="icon" title="Chat verlassen und löschen"><svg><use href="#i-close"/></svg></button>
     </header>
+    <div id="chat-fp" class="fp-line center" title="Sicherheits-Symbole"></div>
     <div id="chat-banner" class="banner" hidden></div>
     <div id="messages" class="messages"></div>
     <div id="emoji-panel" class="emoji-panel" hidden></div>
@@ -187,7 +253,15 @@
     <div class="info">
       <div class="info-card">
         <h3>Verbindung</h3>
-        <p>Zwei Geräte scannen gegenseitig ihre Codes. Dabei werden die anonymen Tor-Adressen und die Schlüssel direkt von Bildschirm zu Kamera übertragen, ohne Server. Danach verbinden sich die Geräte über das Tor-Netz: Jede Nachricht läuft verschlüsselt über mehrere Zwischenstationen, von denen keine beide Seiten kennt, keine mitlesen kann und keine etwas speichert. Keiner von euch sieht die IP-Adresse oder das Gerät des anderen. Bei jedem App-Start entsteht eine neue Tor-Adresse.</p>
+        <p>Zwei Geräte scannen gegenseitig ihre Codes. Dabei werden die anonymen Tor-Adressen und die Schlüssel direkt von Bildschirm zu Kamera übertragen, ohne Server. Danach verbinden sich die Geräte über das Tor-Netz: Jede Nachricht läuft verschlüsselt über mehrere Zwischenstationen, von denen keine beide Seiten kennt, keine mitlesen kann und keine etwas speichert. Keiner von euch sieht die IP-Adresse oder das Gerät des anderen. Jeder Chat hat eine eigene Tor-Adresse. So kann niemand erkennen, dass zwei Chats zum selben Handy gehören.</p>
+      </div>
+      <div class="info-card">
+        <h3>Mehrere Chats und Gruppen</h3>
+        <p>Du kannst bis zu 12 Chats und Gruppen gleichzeitig offen haben. In eine Gruppe kommt nur, wer den Einmal-Code des Gründers vor Ort scannt, das Gruppen-Passwort kennt und vom Gründer aufgenommen wird. Nur der Gründer kann Leute aufnehmen und entfernen. Nachrichten gehen direkt an jedes Mitglied, für jedes einzeln verschlüsselt. Mitglieder sehen nur Spitznamen. Verlässt jemand die Gruppe, verschwinden seine Nachrichten bei allen. Löst der Gründer sie auf, ist sie bei allen weg.</p>
+      </div>
+      <div class="info-card">
+        <h3>Bilder</h3>
+        <p>Bilder werden vor dem Senden umgewandelt und verkleinert. Aufnahmeort, Uhrzeit und Handymodell, die sonst unsichtbar im Foto stecken, werden dabei entfernt. Bei Dokumenten, Videos und GIFs passiert das nicht.</p>
       </div>
       <div class="info-card">
         <h3>Verschlüsselung</h3>
@@ -195,18 +269,21 @@
       </div>
       <div class="info-card">
         <h3>Sicherheits-Symbole</h3>
-        <p>Oben rechts im Chat stehen Symbole. Bei euch beiden müssen dieselben Symbole stehen. Sind sie verschieden, hört jemand mit: Kanal sofort verlassen.</p>
+        <p>Oben im Chat stehen Symbole, in Gruppen in der Mitgliederliste. Bei euch beiden müssen dieselben Symbole stehen. Sind sie verschieden, hört jemand mit: Chat sofort verlassen.</p>
       </div>
       <div class="info-card">
         <h3>Löschung</h3>
-        <p>Nachrichten liegen nur im Arbeitsspeicher und löschen sich nach 60 Minuten. Der Kanal bleibt offen und schließt sich 12 Stunden nach der letzten Nachricht von selbst, auf beiden Handys, auch wenn eines offline ist. Verlässt einer den Kanal, ist sofort alles weg.</p>
+        <p>Nachrichten liegen nur im Arbeitsspeicher und löschen sich nach 60 Minuten. Ein Chat bleibt offen und schließt sich 12 Stunden nach der letzten Nachricht von selbst, auf allen Handys, auch wenn eines offline ist. Verlässt einer einen Chat zu zweit, ist er bei beiden gelöscht, sobald beide Handys verbunden sind.</p>
       </div>
       <div class="info-card">
         <h3>Gut zu wissen</h3>
-        <p id="info-platform">Sperrt sich das Handy oder beendet Android die App, bleibt der Kanal erhalten: Nach dem Entsperren verbindet er sich wieder. Dafür liegt nur der Kanalschlüssel verschlüsselt im App-Speicher, nie die Nachrichten. Bitte erlaube der App, im Hintergrund zu laufen (Akku-Ausnahme). Der erste Verbindungsaufbau über Tor dauert meist einige Sekunden bis etwa eine Minute. Bildschirmfotos sind in der App gesperrt, und die Tastatur darf keine Wörter lernen. Öffne nur Dokumente, die du erwartest.</p>
+        <p id="info-platform">Sperrt sich das Handy oder beendet Android die App, bleiben die Chats erhalten: Nach dem Entsperren verbinden sie sich wieder. Dafür liegen nur Schlüssel, Namen und Tor-Adressen der Chats verschlüsselt im App-Speicher, nie die Nachrichten. Bitte erlaube der App, im Hintergrund zu laufen (Akku-Ausnahme). Der erste Verbindungsaufbau über Tor dauert meist einige Sekunden bis etwa eine Minute. Bildschirmfotos sind in der App gesperrt, und die Tastatur darf keine Wörter lernen. Öffne nur Dokumente, die du erwartest.</p>
       </div>
     </div>
   </section>
+
+  <!-- Bild groß ansehen -->
+  <div id="viewer" class="viewer" hidden><img id="viewer-img" alt="Bild"></div>
 
   <div id="toast" class="toast" hidden></div>
 

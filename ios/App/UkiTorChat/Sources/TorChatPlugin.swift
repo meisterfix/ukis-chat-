@@ -11,8 +11,9 @@ import Tor
 /// Anonymer Transport über Tor-Onion-Dienste (iPhone-Gegenstück zu TorChatPlugin.java).
 ///
 /// Gleiche Schnittstelle wie unter Android, damit www/app.js unverändert bleibt:
-/// start, listen, connect, promote, drop, send, closeConnection, stop, wipe,
-/// openFile, saveState, loadState, clearState, keepAwake.
+/// start, addOnion, removeOnion, connect, promote, drop, send, clearFiles, stop, wipe,
+/// openFile, toJpeg, saveState, loadStates, clearState, keepAwake.
+/// Jeder Chat bekommt eine eigene Tor-Adresse, damit niemand zwei Chats demselben iPhone zuordnen kann.
 /// Ereignisse: "progress", "state", "data".
 ///
 /// Rahmenformat auf der Leitung (identisch zu Android, damit iPhone und Android miteinander reden können):
@@ -23,17 +24,19 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "TorChat"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "start", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "listen", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "addOnion", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "removeOnion", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "connect", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "promote", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "drop", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "send", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "closeConnection", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearFiles", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "wipe", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "toJpeg", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "saveState", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "loadState", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "loadStates", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearState", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "keepAwake", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "mediaStatus", returnType: CAPPluginReturnPromise),
@@ -44,7 +47,8 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private static let virtualPort = 4747
     private static let maxFrame = 1024 * 1024
-    private static let maxConns = 6
+    private static let maxConns = 160
+    private static let maxUnverifiedPerOnion = 6
 
     /// Alle Zustände werden nur auf dieser Warteschlange verändert.
     private let q = DispatchQueue(label: "uki.torchat")
@@ -59,21 +63,27 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
     private var torReady = false
     private var socksPort: UInt16 = 0
 
-    private var onionHost: String?
-    private var onionKey: String?
-    private var requestedKey: String?
-    private var pendingStart: CAPPluginCall?
-    private var listener: NWListener?
-    private var listenerPort: UInt16 = 0
+    private var pendingStart: [CAPPluginCall] = []
+
+    /// Eine eigene Tor-Adresse (eine je Chat) mit ihrem lokalen Empfang.
+    private final class Onion {
+        let host: String
+        let key: String
+        let listener: NWListener
+        init(host: String, key: String, listener: NWListener) { self.host = host; self.key = key; self.listener = listener }
+    }
+    private var onions: [String: Onion] = [:]
 
     private final class Conn {
         let id: Int
         let nw: NWConnection
-        init(id: Int, nw: NWConnection) { self.id = id; self.nw = nw }
+        let local: String
+        let peer: String?
+        var verified = false // hat sich mit gültiger Verschlüsselung ausgewiesen
+        init(id: Int, nw: NWConnection, local: String, peer: String?) { self.id = id; self.nw = nw; self.local = local; self.peer = peer }
     }
     private var conns: [Int: Conn] = [:]
     private var nextConn = 1
-    private var activeConn = 0
 
     private var inForeground = true
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
@@ -121,36 +131,20 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
     // MARK: - Tor starten
 
     @objc func start(_ call: CAPPluginCall) {
-        let key = call.getString("key")
-        if let k = key, k.range(of: "^ED25519-V3:[A-Za-z0-9+/=]{40,120}$", options: .regularExpression) == nil {
-            call.reject("Ungültiger Schlüssel")
-            return
-        }
         q.async {
-            if let host = self.onionHost, key == nil || key == self.onionKey {
-                call.resolve(["address": host, "key": self.onionKey ?? ""])
-                return
-            }
-            self.requestedKey = key
-            if self.onionHost != nil { self.removeOnion() }
-            if let old = self.pendingStart { old.reject("Tor startet bereits") }
-            self.pendingStart = call
+            if self.torReady { call.resolve(); return }
+            self.pendingStart.append(call)
             self.clearSharedFiles()
             self.requestSoundPermission()
-            if self.torReady {
-                self.createOnion()
-            } else if !self.booting {
-                self.bootTor()
-            }
+            if !self.booting { self.bootTor() }
         }
     }
 
     private func failStart(_ message: String) {
         booting = false
-        if let c = pendingStart {
-            pendingStart = nil
-            c.reject(message)
-        }
+        let calls = pendingStart
+        pendingStart = []
+        calls.forEach { $0.reject(message) }
     }
 
     private func emitProgress(_ progress: Int, _ summary: String) {
@@ -267,7 +261,10 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
                 self.socksPort = port
                 self.torReady = true
                 self.booting = false
-                if self.pendingStart != nil { self.createOnion() }
+                self.emitProgress(100, "Bereit")
+                let calls = self.pendingStart
+                self.pendingStart = []
+                calls.forEach { $0.resolve() }
             }
         }
     }
@@ -285,69 +282,80 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    // MARK: - Onion-Adresse
+    // MARK: - Eigene Adressen (eine je Chat)
 
-    private func createOnion() {
-        guard onionHost == nil else { finishStart(); return }
-        guard let c = controller else { failStart("Tor-Steuerung nicht bereit"); return }
-        startListener { [weak self] port in
-            guard let self = self else { return }
-            guard let port = port else { self.failStart("Lokaler Empfang konnte nicht starten"); return }
-            let want = self.requestedKey
-            // Ohne "Detach" und ohne Schlüsseldatei: Der Dienst verschwindet, sobald Tor endet.
-            let keyArg = want ?? "NEW:ED25519-V3"
-            self.command(c, "ADD_ONION", [keyArg, "Port=\(TorChatPlugin.virtualPort),127.0.0.1:\(port)"]) { ok, lines in
-                self.q.async {
-                    var service: String?
-                    var priv: String?
-                    for l in lines {
-                        if l.hasPrefix("ServiceID=") { service = String(l.dropFirst("ServiceID=".count)) }
-                        if l.hasPrefix("PrivateKey=") { priv = String(l.dropFirst("PrivateKey=".count)) }
+    @objc func addOnion(_ call: CAPPluginCall) {
+        let want = call.getString("key")
+        if let k = want, k.range(of: "^ED25519-V3:[A-Za-z0-9+/=]{40,120}$", options: .regularExpression) == nil {
+            call.reject("Ungültiger Schlüssel")
+            return
+        }
+        q.async {
+            guard self.torReady, let c = self.controller else { call.reject("Tor ist nicht bereit"); return }
+            self.startListener { listener, port in
+                guard let listener = listener else { call.reject("Lokaler Empfang konnte nicht starten"); return }
+                // Ohne "Detach" und ohne Schlüsseldatei: Der Dienst verschwindet, sobald Tor endet.
+                self.command(c, "ADD_ONION", [want ?? "NEW:ED25519-V3", "Port=\(TorChatPlugin.virtualPort),127.0.0.1:\(port)"]) { ok, lines in
+                    self.q.async {
+                        var service: String?
+                        var priv: String?
+                        for l in lines {
+                            if l.hasPrefix("ServiceID=") { service = String(l.dropFirst("ServiceID=".count)) }
+                            if l.hasPrefix("PrivateKey=") { priv = String(l.dropFirst("PrivateKey=".count)) }
+                        }
+                        guard ok, let s = service, s.range(of: "^[a-z2-7]{56}$", options: .regularExpression) != nil else {
+                            listener.cancel()
+                            call.reject("Tor-Fehler: keine Onion-Adresse")
+                            return
+                        }
+                        let o = Onion(host: s + ".onion", key: want ?? priv ?? "", listener: listener)
+                        listener.newConnectionHandler = { [weak self] nw in
+                            dlog("eingehende Verbindung")
+                            self?.q.async { self?.attach(nw, local: o.host, peer: nil) }
+                        }
+                        self.onions[o.host] = o
+                        call.resolve(["address": o.host, "key": o.key])
                     }
-                    guard ok, let s = service, s.range(of: "^[a-z2-7]{56}$", options: .regularExpression) != nil else {
-                        self.stopListener()
-                        self.failStart("Tor-Fehler: keine Onion-Adresse")
-                        return
-                    }
-                    self.onionHost = s + ".onion"
-                    self.onionKey = want ?? priv
-                    self.finishStart()
                 }
             }
         }
     }
 
-    private func finishStart() {
-        emitProgress(100, "Bereit")
-        if let call = pendingStart {
-            pendingStart = nil
-            call.resolve(["address": onionHost ?? "", "key": onionKey ?? ""])
+    @objc func removeOnion(_ call: CAPPluginCall) {
+        let address = call.getString("address") ?? ""
+        q.async {
+            self.dropOnion(address)
+            call.resolve()
         }
     }
 
-    private func startListener(_ done: @escaping (UInt16?) -> Void) {
-        if listener != nil, listenerPort != 0 { done(listenerPort); return }
-        stopListener()
+    private func dropOnion(_ host: String) {
+        guard let o = onions.removeValue(forKey: host) else { return }
+        o.listener.newConnectionHandler = nil
+        o.listener.cancel()
+        for c in Array(conns.values) where c.local == host { closeConn(c.id, announce: false) }
+        if let c = controller {
+            command(c, "DEL_ONION", [host.replacingOccurrences(of: ".onion", with: "")]) { _, _ in }
+        }
+    }
+
+    private func startListener(_ done: @escaping (NWListener?, UInt16) -> Void) {
         let params = NWParameters.tcp
         // Nur auf dem Gerät selbst erreichbar; Tor leitet die Onion-Verbindungen hierher.
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
         let l: NWListener
-        do { l = try NWListener(using: params) } catch { done(nil); return }
-        listener = l
+        do { l = try NWListener(using: params) } catch { done(nil, 0); return }
         var answered = false
-        l.newConnectionHandler = { [weak self] nw in
-            dlog("eingehende Verbindung")
-            self?.q.async { self?.attach(nw, alreadyOpen: false) }
-        }
-        l.stateUpdateHandler = { [weak self] state in
-            guard let self = self else { return }
+        // Bis die Tor-Adresse feststeht, wird nichts angenommen.
+        l.newConnectionHandler = { nw in nw.cancel() }
+        l.stateUpdateHandler = { state in
             switch state {
             case .ready:
-                self.listenerPort = l.port?.rawValue ?? 0
-                dlog("Empfang bereit auf Port \(self.listenerPort)")
-                if !answered { answered = true; done(self.listenerPort == 0 ? nil : self.listenerPort) }
+                let port = l.port?.rawValue ?? 0
+                dlog("Empfang bereit auf Port \(port)")
+                if !answered { answered = true; done(port == 0 ? nil : l, port) }
             case .failed, .cancelled:
-                if !answered { answered = true; done(nil) }
+                if !answered { answered = true; done(nil, 0) }
             default:
                 break
             }
@@ -355,36 +363,17 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
         l.start(queue: q)
     }
 
-    private func stopListener() {
-        listener?.newConnectionHandler = nil
-        listener?.cancel()
-        listener = nil
-        listenerPort = 0
-    }
-
-    private func removeOnion() {
-        closeAll()
-        if let host = onionHost, let c = controller {
-            command(c, "DEL_ONION", [host.replacingOccurrences(of: ".onion", with: "")]) { _, _ in }
-        }
-        onionHost = nil
-        onionKey = nil
-        stopListener()
-    }
-
-    @objc func listen(_ call: CAPPluginCall) {
-        call.resolve()
-    }
-
     // MARK: - Verbinden (über den SOCKS-Port von Tor)
 
     @objc func connect(_ call: CAPPluginCall) {
         let address = call.getString("address") ?? ""
+        let local = call.getString("local") ?? ""
         guard address.range(of: "^[a-z2-7]{56}\\.onion$", options: .regularExpression) != nil else {
             call.reject("Ungültige Adresse")
             return
         }
         q.async {
+            guard self.onions[local] != nil else { call.reject("Unbekannte eigene Adresse"); return }
             guard self.torReady, self.socksPort != 0 else { call.reject("Verbindung fehlgeschlagen: Tor ist nicht bereit"); return }
             let nw = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: self.socksPort)!, using: .tcp)
             var finished = false
@@ -395,7 +384,7 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
                     nw.cancel()
                     call.reject("Verbindung fehlgeschlagen: \(e)")
                 } else {
-                    self.attach(nw, alreadyOpen: true)
+                    self.attach(nw, local: local, peer: address)
                     call.resolve()
                 }
             }
@@ -469,21 +458,26 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // MARK: - Verbindungen
 
-    private func attach(_ nw: NWConnection, alreadyOpen: Bool) {
-        if conns.count >= TorChatPlugin.maxConns {
+    /// peer ist nur bei selbst aufgebauten Verbindungen bekannt, bei eingehenden nil.
+    private func attach(_ nw: NWConnection, local: String, peer: String?) {
+        let alreadyOpen = peer != nil
+        let unverified = conns.values.filter { !$0.verified && $0.local == local }.count
+        if conns.count >= TorChatPlugin.maxConns || onions[local] == nil || (peer == nil && unverified >= TorChatPlugin.maxUnverifiedPerOnion) {
             nw.cancel()
             return
         }
-        let c = Conn(id: nextConn, nw: nw)
+        let c = Conn(id: nextConn, nw: nw, local: local, peer: peer)
         nextConn += 1
         conns[c.id] = c
         let announce = { [weak self] in
             guard let self = self else { return }
-            self.notifyListeners("state", data: ["state": "connected", "conn": c.id])
+            var info: [String: Any] = ["state": "connected", "conn": c.id, "local": local, "out": peer != nil]
+            if let p = peer { info["peer"] = p }
+            self.notifyListeners("state", data: info)
             self.readFrame(c)
             // Verbindungen, die sich nicht innerhalb von 60 Sekunden ausweisen, werden getrennt.
             self.q.asyncAfter(deadline: .now() + 60) {
-                if self.activeConn != c.id && self.conns[c.id] != nil { self.closeConn(c.id, announce: true) }
+                if !c.verified && self.conns[c.id] != nil { self.closeConn(c.id, announce: true) }
             }
         }
         if alreadyOpen {
@@ -523,7 +517,7 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
             self.receiveExactly(c.nw, len) { body in
                 guard let body = body else { self.closeConn(c.id, announce: true); return }
                 self.notifyListeners("data", data: ["data": body.base64EncodedString(), "conn": c.id])
-                if notify && !self.inForeground && self.activeConn == c.id { self.playSound() }
+                if notify && !self.inForeground && c.verified { self.playSound() }
                 self.readFrame(c)
             }
         }
@@ -531,7 +525,6 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func closeConn(_ id: Int, announce: Bool) {
         guard let c = conns.removeValue(forKey: id) else { return }
-        if activeConn == id { activeConn = 0 }
         c.nw.stateUpdateHandler = nil
         c.nw.cancel()
         if announce {
@@ -541,15 +534,13 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func closeAll() {
         for id in Array(conns.keys) { closeConn(id, announce: false) }
-        activeConn = 0
     }
 
     @objc func promote(_ call: CAPPluginCall) {
         let id = call.getInt("conn") ?? 0
         q.async {
-            guard self.conns[id] != nil else { call.reject("Unbekannte Verbindung"); return }
-            self.activeConn = id
-            for other in Array(self.conns.keys) where other != id { self.closeConn(other, announce: false) }
+            guard let c = self.conns[id] else { call.reject("Unbekannte Verbindung"); return }
+            c.verified = true
             call.resolve()
         }
     }
@@ -589,9 +580,8 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    @objc func closeConnection(_ call: CAPPluginCall) {
+    @objc func clearFiles(_ call: CAPPluginCall) {
         q.async {
-            self.closeAll()
             self.clearSharedFiles()
             call.resolve()
         }
@@ -606,13 +596,15 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Baut Onion-Adresse und Verbindungen ab. Tor selbst läuft weiter, bis die App beendet wird,
+    /// Baut alle Onion-Adressen und Verbindungen ab. Tor selbst läuft weiter, bis die App beendet wird,
     /// weil C-Tor im selben Prozess nicht sicher neu gestartet werden kann. Ohne Onion-Dienst
     /// ist das Gerät über Tor nicht erreichbar.
     private func shutdown() {
-        removeOnion()
-        requestedKey = nil
-        if let c = pendingStart { pendingStart = nil; c.reject("Abgebrochen") }
+        for host in Array(onions.keys) { dropOnion(host) }
+        closeAll()
+        let calls = pendingStart
+        pendingStart = []
+        calls.forEach { $0.reject("Abgebrochen") }
         clearSharedFiles()
     }
 
@@ -672,6 +664,34 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    // MARK: - Bild umwandeln
+
+    /// Wandelt Formate, die der Web-Teil nicht kennt (z. B. HEIC), in ein normales JPEG ohne Zusatzdaten um.
+    @objc func toJpeg(_ call: CAPPluginCall) {
+        let data = call.getString("data") ?? ""
+        let maxSide = CGFloat(min(4096, max(256, call.getInt("max") ?? 2560)))
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let bytes = Data(base64Encoded: data, options: .ignoreUnknownCharacters),
+                  let img = UIImage(data: bytes), img.size.width > 0, img.size.height > 0 else {
+                call.reject("Bild konnte nicht umgewandelt werden")
+                return
+            }
+            let px = CGSize(width: img.size.width * img.scale, height: img.size.height * img.scale)
+            let f = min(1, maxSide / max(px.width, px.height))
+            let size = CGSize(width: max(1, (px.width * f).rounded()), height: max(1, (px.height * f).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            // Neu gezeichnet: richtig gedreht und ohne Aufnahmeort, Uhrzeit oder Handymodell.
+            let out = UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.88) { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                img.draw(in: CGRect(origin: .zero, size: size))
+            }
+            call.resolve(["data": out.base64EncodedString()])
+        }
+    }
+
     private func clearSharedFiles() {
         let dir = TorChatPlugin.sharedDir()
         if let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil) {
@@ -683,25 +703,27 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
     // MARK: - Verschlüsselter Kanalzustand
 
     @objc func saveState(_ call: CAPPluginCall) {
+        let id = call.getString("id") ?? ""
         let data = call.getString("data") ?? ""
-        guard !data.isEmpty, data.count <= 2_000_000, let exp = call.getDouble("expires") else {
+        guard StateStore.validId(id), !data.isEmpty, data.count <= 2_000_000, let exp = call.getDouble("expires") else {
             call.reject("Ungültig")
             return
         }
         q.async {
-            if StateStore.save(data, expires: Int64(exp)) { call.resolve() } else { call.reject("Speichern fehlgeschlagen") }
+            if StateStore.save(id, data, expires: Int64(exp)) { call.resolve() } else { call.reject("Speichern fehlgeschlagen") }
         }
     }
 
-    @objc func loadState(_ call: CAPPluginCall) {
+    @objc func loadStates(_ call: CAPPluginCall) {
         q.async {
-            if let d = StateStore.load() { call.resolve(["data": d]) } else { call.resolve([:]) }
+            call.resolve(["items": StateStore.loadAll().map { ["id": $0.id, "data": $0.data] }])
         }
     }
 
     @objc func clearState(_ call: CAPPluginCall) {
+        let id = call.getString("id")
         q.async {
-            StateStore.clear()
+            if let i = id { if StateStore.validId(i) { StateStore.clear(i) } } else { StateStore.clear() }
             call.resolve()
         }
     }
