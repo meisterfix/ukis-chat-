@@ -8,8 +8,13 @@ import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.ImageDecoder;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
@@ -19,6 +24,7 @@ import android.webkit.WebStorage;
 import androidx.core.content.FileProvider;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -31,6 +37,7 @@ import net.freehaven.tor.control.TorControlConnection;
 import org.torproject.jni.TorService;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -42,8 +49,11 @@ import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.ByteBuffer;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -54,8 +64,9 @@ import java.util.regex.Pattern;
 
 /**
  * Anonymer Transport über Tor-Onion-Dienste.
- * Jedes Gerät bekommt eine neue .onion-Adresse. Der Schlüssel dazu geht nur an den JavaScript-Teil, der ihn
- * für einen offenen Kanal verschlüsselt (mit dem Login-Passwort) aufbewahrt, damit der Kanal einen Neustart übersteht.
+ * Jeder Chat bekommt eine eigene, neue .onion-Adresse, damit niemand zwei Chats demselben Handy zuordnen kann.
+ * Der Schlüssel dazu geht nur an den JavaScript-Teil, der ihn verschlüsselt (mit dem Login-Passwort) aufbewahrt,
+ * damit ein offener Chat einen Neustart übersteht.
  * Die Geräte verbinden sich über das Tor-Netz; keiner erfährt die IP-Adresse des anderen.
  * Rahmenformat auf der Leitung: [4 Byte Länge][1 Byte Ton ja/nein][Daten]. Die Daten sind bereits
  * Ende-zu-Ende-verschlüsselt (das macht der JavaScript-Teil).
@@ -73,51 +84,48 @@ public class TorChatPlugin extends Plugin {
     private ServiceConnection serviceConnection;
     private BroadcastReceiver statusReceiver;
     private volatile boolean torOn = false;
-    private volatile String onionHost;
-    private volatile String onionKey;
-    private volatile String requestedKey;
-    private volatile ServerSocket serverSocket;
-    private static final int MAX_CONNS = 6;
+    // Eigene Steuerverbindung zu Tor, falls die Bibliothek ihre aufgibt (sie wartet nur 10 Sekunden).
+    private volatile TorControlConnection ownControl;
+    private volatile LocalSocket ownControlSocket;
+    private volatile int ownSocksPort = -1;
+    /** Eine eigene Tor-Adresse (eine je Chat) mit ihrem lokalen Empfang. */
+    private static final class Onion {
+        final String host;
+        final String key;
+        final ServerSocket server;
+        Onion(String host, String key, ServerSocket server) { this.host = host; this.key = key; this.server = server; }
+    }
+    private final Map<String, Onion> onions = new ConcurrentHashMap<>();
+    private static final int MAX_CONNS = 160;
+    private static final int MAX_UNVERIFIED_PER_ONION = 6;
     private final AtomicInteger nextConn = new AtomicInteger(1);
     private final Map<Integer, Conn> conns = new ConcurrentHashMap<>();
-    private volatile int activeConn = 0;
 
     private static final class Conn {
         final int id;
+        final String local;
         final Socket socket;
         final DataOutputStream out;
-        Conn(int id, Socket s) throws IOException {
+        volatile boolean verified = false; // hat sich mit gültiger Verschlüsselung ausgewiesen
+        Conn(int id, String local, Socket s) throws IOException {
             this.id = id;
+            this.local = local;
             this.socket = s;
             this.out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 64 * 1024));
         }
     }
     private volatile boolean inForeground = true;
-    private volatile PluginCall pendingStart;
+    private final List<PluginCall> pendingStart = new ArrayList<>();
     private volatile boolean progressRunning = false;
 
     // ------------------------------------------------------------------ Tor starten
     @PluginMethod
     public void start(PluginCall call) {
-        String key = call.getString("key", null);
-        if (key != null && !key.matches("^ED25519-V3:[A-Za-z0-9+/=]{40,120}$")) { call.reject("Ungültiger Schlüssel"); return; }
-        if (onionHost != null && (key == null || key.equals(onionKey))) {
-            JSObject r = new JSObject();
-            r.put("address", onionHost);
-            r.put("key", onionKey);
-            call.resolve(r);
-            return;
+        if (torOn && torService != null) { call.resolve(); return; }
+        synchronized (pendingStart) {
+            pendingStart.add(call);
+            call.setKeepAlive(true);
         }
-        requestedKey = key;
-        if (onionHost != null) {
-            // Andere Adresse gewünscht (Wiederherstellung): alte Adresse abbauen
-            removeOnion();
-        }
-        if (pendingStart != null) {
-            pendingStart.reject("Tor startet bereits");
-        }
-        pendingStart = call;
-        call.setKeepAlive(true);
         Context ctx = getContext();
         clearSharedFiles();
         KeepAliveService.start(ctx);
@@ -129,7 +137,7 @@ public class TorChatPlugin extends Plugin {
                     String status = intent.getStringExtra(TorService.EXTRA_STATUS);
                     if (TorService.STATUS_ON.equals(status) && !torOn) {
                         torOn = true;
-                        io.execute(TorChatPlugin.this::createOnion);
+                        torIsReady();
                     }
                 }
             };
@@ -150,9 +158,46 @@ public class TorChatPlugin extends Plugin {
                     torOn = false;
                 }
             };
+            // Rest eines früheren Laufs, sonst hält die Bibliothek ihn für das neue Tor
+            controlSocketFile(ctx).delete();
+            TorService.socksPort = -1;
             ctx.bindService(new Intent(ctx, TorService.class), serviceConnection, Context.BIND_AUTO_CREATE);
         } else if (torOn) {
-            io.execute(this::createOnion);
+            torIsReady();
+        }
+    }
+
+    private static File controlSocketFile(Context ctx) {
+        return new File(ctx.getDir(TorService.class.getSimpleName(), Context.MODE_PRIVATE), "data/ControlSocket");
+    }
+
+    private TorControlConnection control() {
+        TorControlConnection own = ownControl;
+        TorService t = torService;
+        return own != null ? own : t != null ? t.getTorControlConnection() : null;
+    }
+
+    private int socksPort() {
+        TorService t = torService;
+        return ownControl != null ? ownSocksPort : t != null ? t.getSocksPort() : -1;
+    }
+
+    /** Auf langsamen Handys legt Tor seine Steuerung erst nach über 10 Sekunden an. Dann hier selbst verbinden. */
+    private void openOwnControl() throws IOException {
+        LocalSocket ls = new LocalSocket();
+        try {
+            ls.connect(new LocalSocketAddress(controlSocketFile(getContext()).getAbsolutePath(), LocalSocketAddress.Namespace.FILESYSTEM));
+            TorControlConnection c = new TorControlConnection(ls.getInputStream(), ls.getOutputStream());
+            c.launchThread(true);
+            c.authenticate(new byte[0]);
+            Matcher m = Pattern.compile(":(\\d+)\"").matcher(String.valueOf(c.getInfo("net/listeners/socks")));
+            if (!m.find()) throw new IOException("Kein SOCKS-Port");
+            ownSocksPort = Integer.parseInt(m.group(1));
+            ownControlSocket = ls;
+            ownControl = c;
+        } catch (IOException e) {
+            try { ls.close(); } catch (IOException ignored) { }
+            throw e;
         }
     }
 
@@ -163,25 +208,33 @@ public class TorChatPlugin extends Plugin {
             Pattern p = Pattern.compile("PROGRESS=(\\d+)");
             Pattern s = Pattern.compile("SUMMARY=\"([^\"]*)\"");
             int last = -1;
-            while (progressRunning && onionHost == null) {
+            long begin = System.currentTimeMillis();
+            while (progressRunning && !torOn) {
                 try {
-                    TorService t = torService;
-                    String phase = t != null ? t.getInfo("status/bootstrap-phase") : null;
-                    if (phase != null) {
-                        Matcher m = p.matcher(phase);
-                        if (m.find()) {
-                            int prog = Integer.parseInt(m.group(1));
-                            if (prog != last) {
-                                last = prog;
-                                JSObject ev = new JSObject();
-                                ev.put("progress", Math.min(prog, 99));
-                                Matcher ms = s.matcher(phase);
-                                ev.put("summary", ms.find() ? ms.group(1) : "");
-                                notifyListeners("progress", ev);
-                            }
-                        }
-                    }
                     Thread.sleep(700);
+                    TorControlConnection c = control();
+                    if (c == null) {
+                        if (System.currentTimeMillis() - begin > 13000 && controlSocketFile(getContext()).exists()) openOwnControl();
+                        continue;
+                    }
+                    // Erst fragen, wenn die Anmeldung an der Steuerung durch ist
+                    if (socksPort() <= 0) continue;
+                    String phase = c.getInfo("status/bootstrap-phase");
+                    Matcher m = p.matcher(phase == null ? "" : phase);
+                    if (!m.find()) continue;
+                    int prog = Integer.parseInt(m.group(1));
+                    if (prog >= 100) {
+                        // Nicht allein auf die Meldung der Bibliothek verlassen: Sie kann verpasst werden.
+                        synchronized (pendingStart) { if (torOn) break; torOn = true; }
+                        torIsReady();
+                    } else if (prog != last) {
+                        last = prog;
+                        JSObject ev = new JSObject();
+                        ev.put("progress", prog);
+                        Matcher ms = s.matcher(phase);
+                        ev.put("summary", ms.find() ? ms.group(1) : "");
+                        notifyListeners("progress", ev);
+                    }
                 } catch (InterruptedException e) {
                     break;
                 } catch (Exception ignored) {
@@ -191,85 +244,116 @@ public class TorChatPlugin extends Plugin {
         });
     }
 
-    private synchronized void createOnion() {
-        PluginCall call = pendingStart;
-        try {
-            if (onionHost == null) {
-                TorService t = torService;
-                if (t == null) throw new IOException("Tor-Dienst nicht verbunden");
-                TorControlConnection control = t.getTorControlConnection();
-                if (control == null) throw new IOException("Tor-Steuerung nicht bereit");
-                ServerSocket ss = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"));
-                serverSocket = ss;
-                Map<Integer, String> ports = new HashMap<>();
-                ports.put(VIRTUAL_PORT, "127.0.0.1:" + ss.getLocalPort());
-                // NEW:ED25519-V3 = neue Adresse; DiscardPK = privater Schlüssel wird nicht zurückgegeben/gespeichert
-                // Der Schlüssel wird von Tor nicht auf die Festplatte geschrieben (flüchtiger Dienst ohne "Detach").
-                String want = requestedKey;
-                Map<String, String> res = want != null
-                        ? control.addOnion(want, ports, false, false)
-                        : control.addOnion("NEW:ED25519-V3", ports, false, false);
-                String addr = res.get(TorControlCommands.HS_ADDRESS);
-                if (addr == null) throw new IOException("Keine Onion-Adresse erhalten");
-                onionKey = want != null ? want : res.get(TorControlCommands.HS_PRIVKEY);
-                onionHost = addr + ".onion";
-                startAcceptLoop(ss);
-            }
-            JSObject ev = new JSObject();
-            ev.put("progress", 100);
-            ev.put("summary", "Bereit");
-            notifyListeners("progress", ev);
-            if (call != null) {
-                JSObject r = new JSObject();
-                r.put("address", onionHost);
-                r.put("key", onionKey);
-                call.resolve(r);
-            }
-        } catch (Exception e) {
-            if (call != null) call.reject("Tor-Fehler: " + e.getMessage());
-        } finally {
-            if (call != null) {
-                call.setKeepAlive(false);
-                pendingStart = null;
-            }
+    private void torIsReady() {
+        JSObject ev = new JSObject();
+        ev.put("progress", 100);
+        ev.put("summary", "Bereit");
+        notifyListeners("progress", ev);
+        finishStart(null);
+    }
+
+    private void finishStart(String error) {
+        List<PluginCall> calls;
+        synchronized (pendingStart) {
+            calls = new ArrayList<>(pendingStart);
+            pendingStart.clear();
+        }
+        for (PluginCall c : calls) {
+            c.setKeepAlive(false);
+            if (error == null) c.resolve(); else c.reject(error);
         }
     }
 
-    private void startAcceptLoop(ServerSocket ss) {
+    // ------------------------------------------------------------------ Eigene Adressen (eine je Chat)
+    @PluginMethod
+    public void addOnion(PluginCall call) {
+        String want = call.getString("key", null);
+        if (want != null && !want.matches("^ED25519-V3:[A-Za-z0-9+/=]{40,120}$")) { call.reject("Ungültiger Schlüssel"); return; }
         io.execute(() -> {
-            while (!ss.isClosed()) {
-                try {
-                    Socket s = ss.accept();
-                    attach(s);
-                } catch (IOException e) {
-                    if (ss.isClosed()) break;
+            ServerSocket ss = null;
+            try {
+                Onion o;
+                synchronized (this) {
+                    if (!torOn) throw new IOException("Tor ist nicht bereit");
+                    TorControlConnection control = control();
+                    if (control == null) throw new IOException("Tor-Steuerung nicht bereit");
+                    ss = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
+                    Map<Integer, String> ports = new HashMap<>();
+                    ports.put(VIRTUAL_PORT, "127.0.0.1:" + ss.getLocalPort());
+                    // Der Schlüssel wird von Tor nicht auf die Festplatte geschrieben (flüchtiger Dienst ohne "Detach").
+                    Map<String, String> res = control.addOnion(want != null ? want : "NEW:ED25519-V3", ports, false, false);
+                    String addr = res.get(TorControlCommands.HS_ADDRESS);
+                    if (addr == null) throw new IOException("Keine Onion-Adresse erhalten");
+                    o = new Onion(addr + ".onion", want != null ? want : res.get(TorControlCommands.HS_PRIVKEY), ss);
+                    onions.put(o.host, o);
                 }
+                startAcceptLoop(o);
+                JSObject r = new JSObject();
+                r.put("address", o.host);
+                r.put("key", o.key);
+                call.resolve(r);
+            } catch (Exception e) {
+                if (ss != null) try { ss.close(); } catch (IOException ignored) { }
+                call.reject("Tor-Fehler: " + e.getMessage());
             }
         });
     }
 
     @PluginMethod
-    public void listen(PluginCall call) {
-        call.resolve();
+    public void removeOnion(PluginCall call) {
+        String address = call.getString("address", "");
+        io.execute(() -> {
+            dropOnion(address);
+            call.resolve();
+        });
+    }
+
+    private synchronized void dropOnion(String host) {
+        Onion o = host == null ? null : onions.remove(host);
+        if (o == null) return;
+        try { o.server.close(); } catch (IOException ignored) { }
+        for (Conn c : conns.values()) if (o.host.equals(c.local)) closeConn(c.id, false);
+        try {
+            TorControlConnection control = control();
+            if (control != null) control.delOnion(o.host.replace(".onion", ""));
+        } catch (Exception ignored) { }
+    }
+
+    private void startAcceptLoop(Onion o) {
+        io.execute(() -> {
+            while (!o.server.isClosed()) {
+                try {
+                    attach(o.server.accept(), o.host, null);
+                } catch (IOException e) {
+                    if (o.server.isClosed()) break;
+                }
+            }
+        });
     }
 
     // ------------------------------------------------------------------ Verbinden
     @PluginMethod
     public void connect(PluginCall call) {
         String address = call.getString("address", "");
+        String local = call.getString("local", "");
+        if (local == null || !onions.containsKey(local)) { call.reject("Unbekannte eigene Adresse"); return; }
         if (address == null || !ONION.matcher(address).matches()) {
             call.reject("Ungültige Adresse");
             return;
         }
         io.execute(() -> {
             try {
-                TorService t = torService;
-                if (t == null || !torOn) throw new IOException("Tor ist nicht bereit");
-                int socksPort = t.getSocksPort();
+                if (torService == null || !torOn) throw new IOException("Tor ist nicht bereit");
+                int socksPort = socksPort();
                 if (socksPort <= 0) throw new IOException("Kein SOCKS-Port");
                 Socket s = new Socket(new Proxy(Proxy.Type.SOCKS, new InetSocketAddress("127.0.0.1", socksPort)));
-                s.connect(InetSocketAddress.createUnresolved(address, VIRTUAL_PORT), 120000);
-                attach(s);
+                try {
+                    s.connect(InetSocketAddress.createUnresolved(address, VIRTUAL_PORT), 120000);
+                } catch (IOException e) {
+                    try { s.close(); } catch (IOException ignored) { }
+                    throw e;
+                }
+                attach(s, local, address);
                 call.resolve();
             } catch (Exception e) {
                 call.reject("Verbindung fehlgeschlagen: " + e.getMessage());
@@ -277,24 +361,30 @@ public class TorChatPlugin extends Plugin {
         });
     }
 
-    private void attach(Socket s) throws IOException {
-        if (conns.size() >= MAX_CONNS) {
+    /** peer ist nur bei selbst aufgebauten Verbindungen bekannt, bei eingehenden null. */
+    private void attach(Socket s, String local, String peer) throws IOException {
+        int unverified = 0;
+        for (Conn c : conns.values()) if (!c.verified && c.local.equals(local)) unverified++;
+        if (conns.size() >= MAX_CONNS || !onions.containsKey(local) || (peer == null && unverified >= MAX_UNVERIFIED_PER_ONION)) {
             try { s.close(); } catch (IOException ignored) { }
             throw new IOException("Zu viele Verbindungen");
         }
         s.setTcpNoDelay(true);
         s.setKeepAlive(true);
-        Conn c = new Conn(nextConn.getAndIncrement(), s);
+        Conn c = new Conn(nextConn.getAndIncrement(), local, s);
         conns.put(c.id, c);
         JSObject ev = new JSObject();
         ev.put("state", "connected");
         ev.put("conn", c.id);
+        ev.put("local", local);
+        ev.put("out", peer != null);
+        if (peer != null) ev.put("peer", peer);
         notifyListeners("state", ev);
         io.execute(() -> readLoop(c));
         // Verbindungen, die sich nicht innerhalb von 60 Sekunden ausweisen, werden getrennt.
         io.execute(() -> {
             try { Thread.sleep(60000); } catch (InterruptedException ignored) { }
-            if (activeConn != c.id && conns.containsKey(c.id)) closeConn(c.id, true);
+            if (!c.verified && conns.containsKey(c.id)) closeConn(c.id, true);
         });
     }
 
@@ -311,7 +401,7 @@ public class TorChatPlugin extends Plugin {
                 ev.put("data", Base64.encodeToString(buf, Base64.NO_WRAP));
                 ev.put("conn", c.id);
                 notifyListeners("data", ev);
-                if (notify && !inForeground && activeConn == c.id) playSound();
+                if (notify && !inForeground && c.verified) playSound();
             }
         } catch (IOException e) {
             // Verbindung beendet
@@ -322,7 +412,6 @@ public class TorChatPlugin extends Plugin {
     private void closeConn(int id, boolean announce) {
         Conn c = conns.remove(id);
         if (c == null) return;
-        if (activeConn == id) activeConn = 0;
         try { c.socket.close(); } catch (IOException ignored) { }
         if (announce) {
             JSObject ev = new JSObject();
@@ -334,15 +423,14 @@ public class TorChatPlugin extends Plugin {
 
     private void closeAll() {
         for (Integer id : conns.keySet()) closeConn(id, false);
-        activeConn = 0;
     }
 
     @PluginMethod
     public void promote(PluginCall call) {
         int id = call.getInt("conn", 0);
-        if (!conns.containsKey(id)) { call.reject("Unbekannte Verbindung"); return; }
-        activeConn = id;
-        for (Integer other : conns.keySet()) if (other != id) closeConn(other, false);
+        Conn c = conns.get(id);
+        if (c == null) { call.reject("Unbekannte Verbindung"); return; }
+        c.verified = true;
         call.resolve();
     }
 
@@ -388,8 +476,7 @@ public class TorChatPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void closeConnection(PluginCall call) {
-        closeAll();
+    public void clearFiles(PluginCall call) {
         clearSharedFiles();
         call.resolve();
     }
@@ -401,30 +488,21 @@ public class TorChatPlugin extends Plugin {
         call.resolve();
     }
 
-    private synchronized void removeOnion() {
-        closeAll();
-        try {
-            TorService t = torService;
-            String host = onionHost;
-            if (t != null && host != null && t.getTorControlConnection() != null) {
-                t.getTorControlConnection().delOnion(host.replace(".onion", ""));
-            }
-        } catch (Exception ignored) { }
-        onionHost = null;
-        onionKey = null;
-        ServerSocket ss = serverSocket;
-        serverSocket = null;
-        if (ss != null) try { ss.close(); } catch (IOException ignored) { }
-    }
-
     private void shutdownTor() {
         progressRunning = false;
-        removeOnion();
-        requestedKey = null;
+        for (String host : new ArrayList<>(onions.keySet())) dropOnion(host);
+        closeAll();
         Context ctx = getContext();
         if (serviceConnection != null) {
             try { ctx.unbindService(serviceConnection); } catch (Exception ignored) { }
             serviceConnection = null;
+        }
+        TorControlConnection own = ownControl;
+        if (own != null) {
+            try { own.shutdownTor(TorControlCommands.SIGNAL_SHUTDOWN); } catch (Exception ignored) { }
+            try { ownControlSocket.close(); } catch (Exception ignored) { }
+            ownControl = null;
+            ownSocksPort = -1;
         }
         try { ctx.stopService(new Intent(ctx, TorService.class)); } catch (Exception ignored) { }
         if (statusReceiver != null) {
@@ -433,6 +511,7 @@ public class TorChatPlugin extends Plugin {
         }
         torService = null;
         torOn = false;
+        finishStart("Abgebrochen");
         KeepAliveService.stop(ctx);
         clearSharedFiles();
     }
@@ -481,6 +560,46 @@ public class TorChatPlugin extends Plugin {
         });
     }
 
+    // ------------------------------------------------------------------ Bild umwandeln
+    // Wandelt Formate, die der Web-Teil nicht kennt (z. B. HEIC), in ein normales JPEG ohne Zusatzdaten um.
+    @PluginMethod
+    public void toJpeg(PluginCall call) {
+        String data = call.getString("data", "");
+        int max = Math.max(256, Math.min(4096, call.getInt("max", 2560)));
+        io.execute(() -> {
+            try {
+                byte[] in = Base64.decode(data, Base64.DEFAULT);
+                Bitmap bmp;
+                if (Build.VERSION.SDK_INT >= 28) {
+                    // Dreht das Bild anhand der Aufnahmedaten gleich richtig herum.
+                    bmp = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(in)), (d, info, src) -> {
+                        d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                        int w = info.getSize().getWidth(), h = info.getSize().getHeight();
+                        float f = Math.min(1f, max / (float) Math.max(w, h));
+                        d.setTargetSize(Math.max(1, Math.round(w * f)), Math.max(1, Math.round(h * f)));
+                    });
+                } else {
+                    BitmapFactory.Options o = new BitmapFactory.Options();
+                    o.inJustDecodeBounds = true;
+                    BitmapFactory.decodeByteArray(in, 0, in.length, o);
+                    o.inJustDecodeBounds = false;
+                    o.inSampleSize = 1;
+                    while (Math.max(o.outWidth, o.outHeight) / o.inSampleSize > max) o.inSampleSize *= 2;
+                    bmp = BitmapFactory.decodeByteArray(in, 0, in.length, o);
+                }
+                if (bmp == null) throw new IOException("Format");
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                bmp.compress(Bitmap.CompressFormat.JPEG, 88, out);
+                bmp.recycle();
+                JSObject r = new JSObject();
+                r.put("data", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP));
+                call.resolve(r);
+            } catch (Exception | OutOfMemoryError e) {
+                call.reject("Bild konnte nicht umgewandelt werden");
+            }
+        });
+    }
+
     private void clearSharedFiles() {
         deleteRecursive(new File(getContext().getCacheDir(), "shared"), true);
     }
@@ -496,13 +615,14 @@ public class TorChatPlugin extends Plugin {
     // ------------------------------------------------------------------ Verschlüsselter Kanalzustand
     @PluginMethod
     public void saveState(PluginCall call) {
+        String id = call.getString("id", "");
         String data = call.getString("data", "");
-        Double exp = call.getDouble("expires");
-        if (data == null || data.length() > 2_000_000 || exp == null) { call.reject("Ungültig"); return; }
-        long expires = exp.longValue();
+        // Nicht getDouble: Die Uhrzeit kommt als Long an, und dafür liefert Capacitor dort null.
+        long expires = call.getData().optLong("expires", 0);
+        if (!StateStore.validId(id) || data == null || data.length() > 2_000_000 || expires <= 0) { call.reject("Ungültig"); return; }
         io.execute(() -> {
             try {
-                StateStore.save(getContext(), data, expires);
+                StateStore.save(getContext(), id, data, expires);
                 call.resolve();
             } catch (Exception e) {
                 call.reject("Speichern fehlgeschlagen");
@@ -511,19 +631,27 @@ public class TorChatPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void loadState(PluginCall call) {
+    public void loadStates(PluginCall call) {
         io.execute(() -> {
+            JSArray items = new JSArray();
+            for (Map.Entry<String, String> e : StateStore.loadAll(getContext()).entrySet()) {
+                JSObject o = new JSObject();
+                o.put("id", e.getKey());
+                o.put("data", e.getValue());
+                items.put(o);
+            }
             JSObject r = new JSObject();
-            String d = StateStore.load(getContext());
-            if (d != null) r.put("data", d);
+            r.put("items", items);
             call.resolve(r);
         });
     }
 
     @PluginMethod
     public void clearState(PluginCall call) {
+        String id = call.getString("id", null);
         io.execute(() -> {
-            StateStore.clear(getContext());
+            if (id == null) StateStore.clear(getContext());
+            else if (StateStore.validId(id)) StateStore.clear(getContext(), id);
             call.resolve();
         });
     }

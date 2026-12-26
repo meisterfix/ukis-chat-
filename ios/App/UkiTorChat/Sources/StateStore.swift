@@ -1,6 +1,6 @@
 import Foundation
 
-/// Bewahrt den Zustand EINES offenen Kanals auf, damit er einen App-Neustart übersteht.
+/// Bewahrt den Zustand offener Chats auf (je Chat eine Datei), damit er einen App-Neustart übersteht.
 /// Der Inhalt ist schon im JavaScript-Teil verschlüsselt (Schlüssel aus dem Login-Passwort, nie gespeichert).
 /// Datei: erste Zeile Ablaufzeit (Millisekunden), danach die verschlüsselten Daten. Nachrichten werden nie gespeichert.
 ///
@@ -10,23 +10,35 @@ import Foundation
 enum StateStore {
     private static let lock = NSLock()
 
-    private static var file: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("uki.state")
+    private static let prefix = "uki.state."
+
+    private static var dir: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     }
 
-    static func save(_ data: String, expires: Int64) -> Bool {
+    static func validId(_ id: String) -> Bool {
+        id.range(of: "^[A-Za-z0-9]{1,40}$", options: .regularExpression) != nil
+    }
+
+    private static func file(_ id: String) -> URL { dir.appendingPathComponent(prefix + id) }
+
+    /// "uki.state" (ohne Punkt am Ende) stammt aus Version 0.6 und wird nur noch gelöscht.
+    private static func names() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasPrefix("uki.state") }
+    }
+
+    static func save(_ id: String, _ data: String, expires: Int64) -> Bool {
         lock.lock(); defer { lock.unlock() }
         let fm = FileManager.default
         do {
-            var dir = file.deletingLastPathComponent()
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            var d = dir
+            try fm.createDirectory(at: d, withIntermediateDirectories: true)
             var v = URLResourceValues()
             v.isExcludedFromBackup = true
-            try? dir.setResourceValues(v)
+            try? d.setResourceValues(v)
             let content = "\(expires)\n\(data)"
-            try Data(content.utf8).write(to: file, options: [.atomic, .completeFileProtection])
-            var f = file
+            var f = file(id)
+            try Data(content.utf8).write(to: f, options: [.atomic, .completeFileProtection])
             try? f.setResourceValues(v)
             return true
         } catch {
@@ -34,28 +46,38 @@ enum StateStore {
         }
     }
 
-    static func load() -> String? {
+    /// Alle noch gültigen Chats. Abgelaufene oder beschädigte Dateien werden dabei gelöscht.
+    static func loadAll() -> [(id: String, data: String)] {
         lock.lock(); defer { lock.unlock() }
-        guard let raw = try? Data(contentsOf: file), let s = String(data: raw, encoding: .utf8),
-              let nl = s.firstIndex(of: "\n"), let exp = Int64(s[s.startIndex..<nl]) else {
-            clearLocked()
-            return nil
-        }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        if exp <= now { clearLocked(); return nil }
-        return String(s[s.index(after: nl)...])
+        var out: [(id: String, data: String)] = []
+        for name in names() {
+            let url = dir.appendingPathComponent(name)
+            guard name.hasPrefix(prefix), let raw = try? Data(contentsOf: url), let s = String(data: raw, encoding: .utf8),
+                  let nl = s.firstIndex(of: "\n"), let exp = Int64(s[s.startIndex..<nl]), exp > now else {
+                remove(url)
+                continue
+            }
+            out.append((id: String(name.dropFirst(prefix.count)), data: String(s[s.index(after: nl)...])))
+        }
+        return out
+    }
+
+    static func clear(_ id: String) {
+        lock.lock(); defer { lock.unlock() }
+        remove(file(id))
     }
 
     static func clear() {
         lock.lock(); defer { lock.unlock() }
-        clearLocked()
+        for name in names() { remove(dir.appendingPathComponent(name)) }
     }
 
-    static func purgeExpired() { _ = load() }
+    static func purgeExpired() { _ = loadAll() }
 
-    private static func clearLocked() {
-        overwrite(file)
-        try? FileManager.default.removeItem(at: file)
+    private static func remove(_ url: URL) {
+        overwrite(url)
+        try? FileManager.default.removeItem(at: url)
     }
 
     /// Überschreibt eine Datei mit Nullen, bevor sie gelöscht wird.
