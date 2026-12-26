@@ -80,6 +80,8 @@ async function realApk() {
   for (const end = Date.now() + 300000, seen = new Set(); ;) {
     const all = screen().map((n) => n.text).join(' ');
     if (/Code ist 10 Minuten/.test(all)) break;
+    // Dieser Knopf erscheint erst zusammen mit dem Code. uiautomator zeigt die Statuszeile daneben manchmal veraltet an.
+    if (/Code des Partners scannen/.test(all)) { log('Code und Knopf "Code des Partners scannen" sind da (Statuszeile laut uiautomator: ' + ((/Anonyme[^%]*%/.exec(all) || [])[0] || '-') + ')'); break; }
     const p = (/(\d+) %/.exec(all) || [])[1]; if (p && !seen.has(p)) { seen.add(p); log('Tor ' + p + ' %'); }
     if (!alive()) throw new Error('App beendet');
     if (Date.now() > end) throw new Error('Tor nicht fertig: ' + all.slice(0, 600));

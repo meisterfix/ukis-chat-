@@ -920,8 +920,9 @@ function renderQr(text) {
 transport.onProgress((p) => {
   if (p >= 100) return;
   const txt = `Anonyme Verbindung wird aufgebaut … ${p} %`;
-  if (currentScreen === 'screen-show') $('show-status').textContent = txt;
-  if (currentScreen === 'screen-invite') $('invite-status').textContent = txt;
+  // Steht der Code schon da, darf eine verspätete Meldung ihn nicht wieder als "im Aufbau" ausgeben.
+  if (currentScreen === 'screen-show' && setup && !setup.myAddr) $('show-status').textContent = txt;
+  if (currentScreen === 'screen-invite' && shown && !shown.myAddr) $('invite-status').textContent = txt;
 });
 
 async function showMyCode(chat, title, hint) {
