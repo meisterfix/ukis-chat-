@@ -292,7 +292,9 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         q.async {
             guard self.torReady, let c = self.controller else { call.reject("Tor ist nicht bereit"); return }
-            self.startListener { listener, port in
+            // Der Empfang startet vor der Adresse. Bis sie feststeht (owner.host), wird nichts angenommen.
+            let owner = ListenerOwner()
+            self.startListener(owner) { listener, port in
                 guard let listener = listener else { call.reject("Lokaler Empfang konnte nicht starten"); return }
                 // Ohne "Detach" und ohne Schlüsseldatei: Der Dienst verschwindet, sobald Tor endet.
                 self.command(c, "ADD_ONION", [want ?? "NEW:ED25519-V3", "Port=\(TorChatPlugin.virtualPort),127.0.0.1:\(port)"]) { ok, lines in
@@ -309,10 +311,7 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
                             return
                         }
                         let o = Onion(host: s + ".onion", key: want ?? priv ?? "", listener: listener)
-                        listener.newConnectionHandler = { [weak self] nw in
-                            dlog("eingehende Verbindung")
-                            self?.q.async { self?.attach(nw, local: o.host, peer: nil) }
-                        }
+                        owner.host = o.host
                         self.onions[o.host] = o
                         call.resolve(["address": o.host, "key": o.key])
                     }
@@ -331,7 +330,6 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func dropOnion(_ host: String) {
         guard let o = onions.removeValue(forKey: host) else { return }
-        o.listener.newConnectionHandler = nil
         o.listener.cancel()
         for c in Array(conns.values) where c.local == host { closeConn(c.id, announce: false) }
         if let c = controller {
@@ -339,15 +337,21 @@ public class TorChatPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private func startListener(_ done: @escaping (NWListener?, UInt16) -> Void) {
+    private final class ListenerOwner { var host: String? }
+
+    private func startListener(_ owner: ListenerOwner, _ done: @escaping (NWListener?, UInt16) -> Void) {
         let params = NWParameters.tcp
         // Nur auf dem Gerät selbst erreichbar; Tor leitet die Onion-Verbindungen hierher.
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
         let l: NWListener
         do { l = try NWListener(using: params) } catch { done(nil, 0); return }
         var answered = false
-        // Bis die Tor-Adresse feststeht, wird nichts angenommen.
-        l.newConnectionHandler = { nw in nw.cancel() }
+        l.newConnectionHandler = { [weak self] nw in
+            dlog("eingehende Verbindung")
+            // Läuft auf q (siehe start(queue:)), genau wie das Setzen von owner.host.
+            guard let self = self, let host = owner.host else { nw.cancel(); return }
+            self.attach(nw, local: host, peer: nil)
+        }
         l.stateUpdateHandler = { state in
             switch state {
             case .ready:
