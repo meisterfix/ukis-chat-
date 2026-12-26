@@ -38,13 +38,23 @@ async function waitText(re, secs) {
   throw new Error(`nicht erschienen: ${re}. Zu sehen: ${nodes.map((n) => n.text).filter(Boolean).join(' | ').slice(0, 900)}`);
 }
 const tap = (n) => adb('shell', 'input', 'tap', String(n.x), String(n.y));
+const keyboard = () => /mInputShown=true|mImeWindowVis=[1-9]|isInputViewShown=true/.test(tryAdb('shell', 'dumpsys', 'input_method'));
+const pageHeight = () => (screen().find((n) => /WebView/.test(n.cls)) || {}).h;
 async function fill(i, text) {
   const f = screen().filter((n) => /EditText/.test(n.cls))[i];
   if (!f) throw new Error('Eingabefeld fehlt');
-  tap(f); await sleep(1200); adb('shell', 'input', 'text', text); await sleep(600);
-  if (/mInputShown=true/.test(tryAdb('shell', 'dumpsys', 'input_method'))) { adb('shell', 'input', 'keyevent', '111'); await sleep(900); }
+  const before = pageHeight();
+  tap(f); await sleep(2500);
+  // Die Tastatur darf nichts verdecken: Die Seite muss über ihr enden.
+  if (keyboard()) {
+    const now = pageHeight(); log(`Tastatur offen, Seite ${before} -> ${now}`);
+    if (!(now < before * 0.85)) throw new Error('Tastatur verdeckt die Seite');
+  }
+  adb('shell', 'input', 'text', text); await sleep(600);
+  if (keyboard()) { adb('shell', 'input', 'keyevent', '111'); await sleep(1500); }
 }
 async function realApk() {
+  tryAdb('shell', 'settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '1');
   tryAdb('uninstall', PKG);
   // Die alte Testversion ist noch auf dem Handy: Die neue muss sich trotzdem installieren lassen.
   if (OLD_APK) log('alte Version zuerst: ' + adb('install', '-r', OLD_APK).trim().split('\n').pop());
