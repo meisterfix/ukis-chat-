@@ -1,0 +1,76 @@
+Lauf 13 auf claude/project-thread-ll8rl7 (7cea0cb2df23f10d5579770c61971de06adaa239)
+
+✔ Copying web assets from www to ios/App/App/public in 9.92ms
+✔ Creating capacitor.config.json in ios/App/App in 612.38μs
+✔ copy ios in 17.70ms
+✔ Updating iOS plugins in 758.58μs
+✔ Updating iOS native dependencies with pod install in 35.70s
+[info] Found 1 Capacitor plugin for ios:
+       @capacitor/app@7.1.2
+✔ update ios in 35.77s
+[info] Sync finished in 35.844s
+
+warning: Run script build phase '[CP] Copy XCFrameworks' will be run during every build because it does not specify any outputs. To address this issue, either add output dependencies to the script phase, or configure it to run in every build by unchecking "Based on dependency analysis" in the script phase. (in target 'Tor' from project 'Pods')
+warning: Run script build phase '[CP] Embed Pods Frameworks' will be run during every build because it does not specify any outputs. To address this issue, either add output dependencies to the script phase, or configure it to run in every build by unchecking "Based on dependency analysis" in the script phase. (in target 'App' from project 'App')
+** BUILD SUCCEEDED **
+
+Cordova.framework/Info.plist
+Cordova.framework/PrivacyInfo.xcprivacy
+
+sent 128737 bytes  received 92 bytes  31421707 bytes/sec
+total size is 128215  speedup is 1.00
+rsync --delete -av --filter P .*.?????? --links --filter "- CVS/" --filter "- .svn/" --filter "- .git/" --filter "- .hg/" --filter "- Headers" --filter "- PrivateHeaders" --filter "- Modules" "/Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/Tor/Tor.framework" "/Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/Frameworks"
+Transfer starting: 3 files
+Tor.framework/
+Tor.framework/Info.plist
+Tor.framework/Tor
+
+sent 10536664 bytes  received 70 bytes  111973793 bytes/sec
+total size is 10534996  speedup is 1.00
+rsync --delete -av --filter P .*.?????? --links --filter "- CVS/" --filter "- .svn/" --filter "- .git/" --filter "- .hg/" --filter "- Headers" --filter "- PrivateHeaders" --filter "- Modules" "/Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/UkiTorChat/UkiTorChat.framework" "/Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/Frameworks"
+Transfer starting: 3 files
+UkiTorChat.framework/
+UkiTorChat.framework/Info.plist
+UkiTorChat.framework/UkiTorChat
+
+sent 436975 bytes  received 70 bytes  85695098 bytes/sec
+total size is 436511  speedup is 1.00
+
+GenerateDSYMFile /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app.dSYM /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/App (in target 'App' from project 'App')
+    cd /Users/runner/work/ukis-chat-/ukis-chat-/ios/App
+    /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/dsymutil /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/App -o /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app.dSYM
+
+CopySwiftLibs /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app (in target 'App' from project 'App')
+    cd /Users/runner/work/ukis-chat-/ukis-chat-/ios/App
+    builtin-swiftStdLibTool --copy --verbose --scan-executable /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/App --scan-folder /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/Frameworks --scan-folder /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/PlugIns --scan-folder /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/SystemExtensions --scan-folder /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/Extensions --scan-folder /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/Pods_App.framework --platform iphoneos --toolchain /var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v17.6.109.0.5Nq0rH/Metal.xctoolchain --toolchain /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain --destination /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/Frameworks --strip-bitcode --strip-bitcode-tool /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/bitcode_strip --emit-dependency-info /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Intermediates.noindex/App.build/Release-iphoneos/App.build/SwiftStdLibToolInputDependencies.dep --filter-for-swift-os --back-deploy-swift-span
+Ignoring --strip-bitcode because --sign was not passed
+
+ExtractAppIntentsMetadata (in target 'App' from project 'App')
+    cd /Users/runner/work/ukis-chat-/ukis-chat-/ios/App
+    /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor --toolchain-dir /var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v17.6.109.0.5Nq0rH/Metal.xctoolchain --module-name App --sdk-root /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk --xcode-version 17F113 --platform-family iOS --deployment-target 15.0 --bundle-identifier chat.uki.app --output /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app --target-triple arm64-apple-ios15.0 --binary-file /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/App --dependency-file /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Intermediates.noindex/App.build/Release-iphoneos/App.build/Objects-normal/arm64/App_dependency_info.dat --stringsdata-file /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Intermediates.noindex/App.build/Release-iphoneos/App.build/Objects-normal/arm64/ExtractedAppShortcutsMetadata.stringsdata --source-file-list /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Intermediates.noindex/App.build/Release-iphoneos/App.build/Objects-normal/arm64/App.SwiftFileList --metadata-file-list /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Intermediates.noindex/App.build/Release-iphoneos/App.build/App.DependencyMetadataFileList --static-metadata-file-list /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Intermediates.noindex/App.build/Release-iphoneos/App.build/App.DependencyStaticMetadataFileList --swift-const-vals-list /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Intermediates.noindex/App.build/Release-iphoneos/App.build/Objects-normal/arm64/App.SwiftConstValuesFileList --compile-time-extraction --deployment-aware-processing --validate-assistant-intents --no-app-shortcuts-localization
+2026-12-26 13:57:06.921 appintentsmetadataprocessor[3367:13943] Starting appintentsmetadataprocessor export
+2026-12-26 13:57:06.924 appintentsmetadataprocessor[3367:13943] warning: Metadata extraction skipped. No AppIntents.framework dependency found.
+
+AppIntentsSSUTraining (in target 'App' from project 'App')
+    cd /Users/runner/work/ukis-chat-/ukis-chat-/ios/App
+    /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsnltrainingprocessor --infoplist-path /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/Info.plist --temp-dir-path /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Intermediates.noindex/App.build/Release-iphoneos/App.build/ssu --bundle-id chat.uki.app --product-path /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app --extracted-metadata-path /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/Metadata.appintents --metadata-file-list /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Intermediates.noindex/App.build/Release-iphoneos/App.build/App.DependencyMetadataFileList --source-file /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app/Info.plist --archive-ssu-assets
+2026-12-26 13:57:06.952 appintentsnltrainingprocessor[3368:13945] Parsing options for appintentsnltrainingprocessor
+2026-12-26 13:57:06.952 appintentsnltrainingprocessor[3368:13945] Starting AppIntents SSU YAML Generation
+2026-12-26 13:57:06.953 appintentsnltrainingprocessor[3368:13945] No AppShortcuts found - Skipping.
+
+RegisterExecutionPolicyException /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app (in target 'App' from project 'App')
+    cd /Users/runner/work/ukis-chat-/ukis-chat-/ios/App
+    builtin-RegisterExecutionPolicyException /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app
+
+Validate /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app (in target 'App' from project 'App')
+    cd /Users/runner/work/ukis-chat-/ukis-chat-/ios/App
+    builtin-validationUtility /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app -validate-for-store -shallow-bundle -infoplist-subpath Info.plist
+
+Touch /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app (in target 'App' from project 'App')
+    cd /Users/runner/work/ukis-chat-/ukis-chat-/ios/App
+    /usr/bin/touch -c /Users/runner/work/ukis-chat-/ukis-chat-/build/Build/Products/Release-iphoneos/App.app
+
+warning: Run script build phase '[CP] Copy XCFrameworks' will be run during every build because it does not specify any outputs. To address this issue, either add output dependencies to the script phase, or configure it to run in every build by unchecking "Based on dependency analysis" in the script phase. (in target 'Tor' from project 'Pods')
+warning: Run script build phase '[CP] Embed Pods Frameworks' will be run during every build because it does not specify any outputs. To address this issue, either add output dependencies to the script phase, or configure it to run in every build by unchecking "Based on dependency analysis" in the script phase. (in target 'App' from project 'App')
+** BUILD SUCCEEDED **
+
